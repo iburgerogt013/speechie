@@ -6,7 +6,9 @@ import '../data/database/speechie_database.dart';
 import '../data/repositories/recording_repository.dart';
 import '../domain/models/recording.dart';
 import '../ffi/speechie_core_bindings.dart';
+import '../services/audio/desktop_loopback_service.dart';
 import '../services/pipeline/local_ai_pipeline.dart';
+import '../services/platform/android_platform_service.dart';
 
 /// Persisted user settings for Speechie.
 @immutable
@@ -66,8 +68,22 @@ final nativeBridgeProvider = Provider<SpeechieCoreBridge>((ref) {
   return SpeechieCoreBridge.tryLoad();
 });
 
+final androidPlatformServiceProvider = Provider<AndroidPlatformService>((ref) {
+  return AndroidPlatformService();
+});
+
+final desktopLoopbackServiceProvider = Provider<DesktopLoopbackService>((ref) {
+  final service = DesktopLoopbackService();
+  ref.onDispose(service.dispose);
+  return service;
+});
+
 final aiPipelineProvider = Provider<LocalAiPipeline>((ref) {
-  return LocalAiPipeline(ref.watch(nativeBridgeProvider));
+  return LocalAiPipeline(
+    ref.watch(nativeBridgeProvider),
+    androidPlatform: ref.watch(androidPlatformServiceProvider),
+    desktopLoopback: ref.watch(desktopLoopbackServiceProvider),
+  );
 });
 
 class AppSettingsNotifier extends Notifier<AppSettings> {

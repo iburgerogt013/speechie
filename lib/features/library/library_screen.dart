@@ -42,12 +42,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
     final pipeline = ref.read(aiPipelineProvider);
     final repo = ref.read(recordingRepositoryProvider);
+    final settings = ref.read(appSettingsProvider);
+    final installed = await repo.listInstalledModelPaths();
     final result = await pipeline.processAudioFile(
       filePath: path,
       title: p.basenameWithoutExtension(path),
       source: RecordingSource.importedFile,
       diarizationEnabled: true,
       defaultSpeakerPrefix: l10n.speakerDefaultLabel(1).replaceAll(' 1', ''),
+      installedModelPaths: installed,
+      useGpu: settings.gpuAcceleration,
     );
     await repo.saveFullRecording(
       recording: result.recording,

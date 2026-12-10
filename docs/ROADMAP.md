@@ -32,16 +32,17 @@ Dit faseringsplan verdeelt de bouw van Speechie in vier logische, testbare mijlp
 ---
 
 ## Fase 2 — Platform-specifieke Audio & Geavanceerde Verwerking
-**Doel:** Volledige native audio-integratie op elk besturingssysteem en optionele live-transcriptie.
+**Doel:** Volledige native audio-integratie op elk besturingssysteem, echte AI-engine builds (`whisper.cpp` + `sherpa-onnx` + `llama.cpp`) en optionele live-transcriptie.
 
-- [ ] **Android Foreground Service** voor betrouwbare achtergrondopname (scherm uit / wisselen van app) met crash-veilige schijfopslag
-- [ ] **Android Share Intent** (*Delen naar Speechie* vanuit WhatsApp, spraakmemo's, bestanden, enz.)
-- [ ] **Desktop systeemgeluid (vergaderopname):**
-  - Windows: WASAPI loopback + microfoon-mix
-  - macOS: ScreenCaptureKit audio + microfoon-mix
-  - Linux: PipeWire / PulseAudio monitor + microfoon-mix
-- [ ] **Video/M4A native decodering** via platform-codecs (Android `MediaCodec`, macOS `AudioToolbox`, Windows `MediaFoundation`)
-- [ ] **Optionele live-transcriptie** tijdens het opnemen (instelbaar in Instellingen, met automatische eindpas voor sprekerdiarisatie na het stoppen)
+- [x] **Echte AI-engine builds met `ggml`-symboolisolatie:** `whisper.cpp`, `llama.cpp` en `sherpa-onnx` samengebouwd via geïsoleerde native backends + `scripts/build_native_ai.sh` + end-to-end inferentietests
+- [x] **Android Foreground Service** (`RecordingForegroundService.kt`) voor betrouwbare achtergrondopname (scherm uit / wisselen van app) met lopende notificatie en pauze/stop-acties
+- [x] **Android Share Intent** (*Delen naar Speechie* vanuit WhatsApp, spraakmemo's, bestanden, enz.) voor `audio/*` en `video/*`
+- [x] **Desktop systeemgeluid (vergaderopname) + pure-Dart WAV-mixer:**
+  - Windows: WASAPI loopback (`windows/runner/loopback_channel.*`) + microfoon-mix
+  - macOS: ScreenCaptureKit audio (`macos/Runner/ScreenAudioCapturePlugin.swift`) + microfoon-mix
+  - Linux: PipeWire (`pw-record`) / PulseAudio (`parec` monitor) + microfoon-mix
+- [x] **Video/M4A native decodering** via platform-codecs (Android `MediaExtractor`/`MediaCodec`, macOS `AVAssetReader`) zonder GPL-dependencies
+- [x] **Optionele live-transcriptie** tijdens het opnemen (`LiveTranscriptionService` met rolling-window chunking en woordgrens-deduplicatie, gevolgd door volledige eindpas met sprekerdiarisatie na het stoppen)
 
 ---
 

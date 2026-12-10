@@ -1,0 +1,8 @@
+{
+  global:
+    speechie_whisper_backend_init;
+    speechie_whisper_backend_transcribe;
+    speechie_whisper_backend_free;
+  local:
+    *;
+};

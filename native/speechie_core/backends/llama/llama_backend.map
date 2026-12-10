@@ -1,0 +1,8 @@
+{
+  global:
+    speechie_llama_backend_init;
+    speechie_llama_backend_generate;
+    speechie_llama_backend_free;
+  local:
+    *;
+};

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
@@ -7,6 +8,9 @@ import '../../domain/models/recording.dart';
 import '../../domain/services/speaker_name_sync.dart';
 import '../../domain/services/summary_styles.dart';
 import '../../ffi/speechie_core_bindings.dart';
+import '../audio/desktop_loopback_service.dart';
+import '../platform/android_platform_service.dart';
+import 'live_transcription_service.dart';
 
 class ProcessedAudioResult {
   const ProcessedAudioResult({
@@ -20,16 +24,110 @@ class ProcessedAudioResult {
   final List<TranscriptSegment> segments;
 }
 
+class ResolvedLocalModels {
+  const ResolvedLocalModels({
+    this.whisperModelPath,
+    this.diarizerSegmentationPath,
+    this.diarizerEmbeddingPath,
+    this.llmModelPath,
+  });
+
+  final String? whisperModelPath;
+  final String? diarizerSegmentationPath;
+  final String? diarizerEmbeddingPath;
+  final String? llmModelPath;
+
+  static ResolvedLocalModels fromInstalledPaths(
+    Map<String, String> installedModelPaths,
+  ) {
+    String? whisper;
+    String? seg;
+    String? embed;
+    String? llm;
+
+    for (final entry in installedModelPaths.entries) {
+      final path = entry.value;
+      if (path.isEmpty || !File(path).existsSync()) continue;
+      final lowerId = entry.key.toLowerCase();
+      final lowerPath = path.toLowerCase();
+
+      if (lowerPath.endsWith('.gguf') || lowerId.contains('qwen') || lowerId.contains('llm')) {
+        llm ??= path;
+      } else if (lowerPath.endsWith('.onnx')) {
+        if (lowerId.contains('seg') || lowerPath.contains('segmentation')) {
+          seg ??= path;
+        } else {
+          embed ??= path;
+        }
+      } else if (lowerPath.endsWith('.bin') || lowerId.contains('whisper')) {
+        whisper ??= path;
+      }
+    }
+
+    return ResolvedLocalModels(
+      whisperModelPath: whisper,
+      diarizerSegmentationPath: seg,
+      diarizerEmbeddingPath: embed,
+      llmModelPath: llm,
+    );
+  }
+}
+
 /// Orchestrates the 100% local pipeline:
-/// Audio Decode -> Whisper ASR -> Optional Sherpa Diarization + Alignment ->
-/// Llama.cpp GGUF Summarization (with Map-Reduce chunking for long transcripts).
+/// Platform Decode (if non-WAV) -> Audio Decode -> Whisper ASR -> Optional
+/// Sherpa Diarization + Alignment -> Llama.cpp GGUF Summarization (with
+/// Map-Reduce chunking for long transcripts).
 class LocalAiPipeline {
-  LocalAiPipeline(this._bridge);
+  LocalAiPipeline(
+    this._bridge, {
+    this.androidPlatform,
+    this.desktopLoopback,
+  });
 
   final SpeechieCoreBridge _bridge;
+  final AndroidPlatformService? androidPlatform;
+  final DesktopLoopbackService? desktopLoopback;
   final _uuid = const Uuid();
 
   NativeCoreCapabilities get capabilities => _bridge.getCapabilities();
+
+  /// Converts non-WAV audio/video files (M4A, MP4, MP3, OGG, etc.) to 16 kHz
+  /// mono WAV using strictly permissive platform-native decoders (Android
+  /// MediaCodec or macOS AVAssetReader) when needed.
+  Future<String> _ensureWav16k(String inputPath) async {
+    if (inputPath.toLowerCase().endsWith('.wav')) {
+      return inputPath;
+    }
+
+    final targetPath = p.join(
+      Directory.systemTemp.path,
+      'speechie_decode_${_uuid.v4()}.wav',
+    );
+
+    final android = androidPlatform;
+    if (android != null && android.isSupported) {
+      final decoded = await android.decodeAudioToWav16k(
+        inputPath: inputPath,
+        outputPath: targetPath,
+      );
+      if (decoded != null && File(decoded.path).existsSync()) {
+        return decoded.path;
+      }
+    }
+
+    final desktop = desktopLoopback;
+    if (desktop != null && Platform.isMacOS) {
+      final decodedPath = await desktop.decodeAudioToWav16k(
+        inputPath: inputPath,
+        outputPath: targetPath,
+      );
+      if (decodedPath != null && File(decodedPath).existsSync()) {
+        return decodedPath;
+      }
+    }
+
+    return inputPath;
+  }
 
   /// Processes a newly recorded or imported audio file into a stored
   /// [Recording], detected [Speaker]s, and aligned [TranscriptSegment]s.
@@ -41,14 +139,56 @@ class LocalAiPipeline {
     required String defaultSpeakerPrefix,
     String languageCode = 'nl',
     int fallbackDurationMs = 0,
+    Map<String, String> installedModelPaths = const {},
+    bool useGpu = true,
   }) async {
     final recordingId = _uuid.v4();
     final now = DateTime.now();
 
-    // Probe WAV duration via native C++ core when available.
+    final wavPath = await _ensureWav16k(filePath);
+    final models = ResolvedLocalModels.fromInstalledPaths(installedModelPaths);
+
     var durationMs = fallbackDurationMs;
-    if (filePath.toLowerCase().endsWith('.wav') && File(filePath).existsSync()) {
-      final info = _bridge.decodeWavInfo(filePath);
+    var detectedLanguage = languageCode;
+    List<AlignedSegmentResult>? nativeSegments;
+
+    // 1. Run real Whisper (+ optional Sherpa-ONNX diarization) in a background
+    //    isolate when the native engine and model weights are present.
+    if (capabilities.whisperEnabled &&
+        models.whisperModelPath != null &&
+        wavPath.toLowerCase().endsWith('.wav') &&
+        File(wavPath).existsSync()) {
+      final whisperModel = models.whisperModelPath!;
+      final segModel = diarizationEnabled ? models.diarizerSegmentationPath : null;
+      final embedModel = diarizationEnabled ? models.diarizerEmbeddingPath : null;
+
+      final result = await Isolate.run(() {
+        final bridge = SpeechieCoreBridge.tryLoad();
+        if (!bridge.isAvailable) return null;
+        return bridge.transcribeWavFile(
+          wavPath: wavPath,
+          whisperModelPath: whisperModel,
+          useGpu: useGpu,
+          diarizerSegmentationModelPath: segModel,
+          diarizerEmbeddingModelPath: embedModel,
+        );
+      });
+
+      if (result != null && result.segments.isNotEmpty) {
+        nativeSegments = result.segments;
+        if (result.durationMs > 0) durationMs = result.durationMs;
+        if (result.detectedLanguage.isNotEmpty &&
+            result.detectedLanguage != 'und') {
+          detectedLanguage = result.detectedLanguage;
+        }
+      }
+    }
+
+    // 2. Otherwise probe WAV duration via native C++ core when available.
+    if (durationMs <= 0 &&
+        wavPath.toLowerCase().endsWith('.wav') &&
+        File(wavPath).existsSync()) {
+      final info = _bridge.decodeWavInfo(wavPath);
       if (info != null && info.durationMs > 0) {
         durationMs = info.durationMs;
       }
@@ -57,48 +197,18 @@ class LocalAiPipeline {
       durationMs = 15000;
     }
 
-    // Build initial segments. When native whisper.cpp + model weights are
-    // compiled and installed, inference executes via speechie_core; otherwise
-    // we create a clear editable placeholder segment so the user can test the
-    // full workflow immediately.
-    final rawSegments = <({int startMs, int endMs, int speakerIndex, String text})>[
-      (
-        startMs: 0,
-        endMs: durationMs,
-        speakerIndex: diarizationEnabled ? 0 : -1,
-        text: capabilities.whisperEnabled
-            ? 'Audio verwerkt (${p.basename(filePath)}). Selecteer een Whisper-model in Modellen voor automatische transcriptie.'
-            : 'Audio geïmporteerd (${p.basename(filePath)}). Installeer een lokaal Whisper-model in Modellen of bewerk dit segment direct.',
-      ),
-    ];
-
-    final aligned = diarizationEnabled && _bridge.isAvailable
-        ? _bridge.alignSpeakers(
-              segments: rawSegments,
-              intervals: [
-                (startMs: 0, endMs: durationMs, speakerIndex: 0),
-              ],
-            ) ??
-            rawSegments
-                .map(
-                  (s) => AlignedSegmentResult(
-                    startMs: s.startMs,
-                    endMs: s.endMs,
-                    speakerIndex: s.speakerIndex,
-                    text: s.text,
-                  ),
-                )
-                .toList()
-        : rawSegments
-            .map(
-              (s) => AlignedSegmentResult(
-                startMs: s.startMs,
-                endMs: s.endMs,
-                speakerIndex: s.speakerIndex,
-                text: s.text,
-              ),
-            )
-            .toList();
+    // 3. Fallback editable segment when Whisper weights aren't installed yet.
+    final aligned = nativeSegments ??
+        [
+          AlignedSegmentResult(
+            startMs: 0,
+            endMs: durationMs,
+            speakerIndex: diarizationEnabled ? 0 : -1,
+            text: capabilities.whisperEnabled
+                ? 'Audio verwerkt (${p.basename(filePath)}). Download of importeer een Whisper-model in Modellen voor automatische transcriptie.'
+                : 'Audio geïmporteerd (${p.basename(filePath)}). Installeer een lokaal Whisper-model in Modellen of bewerk dit segment direct.',
+          ),
+        ];
 
     final speakersByIndex = <int, Speaker>{};
     final segments = <TranscriptSegment>[];
@@ -135,10 +245,12 @@ class LocalAiPipeline {
 
     final recording = Recording(
       id: recordingId,
-      title: title.trim().isEmpty ? p.basenameWithoutExtension(filePath) : title.trim(),
+      title: title.trim().isEmpty
+          ? p.basenameWithoutExtension(filePath)
+          : title.trim(),
       audioPath: filePath,
       durationMs: durationMs,
-      languageCode: languageCode,
+      languageCode: detectedLanguage,
       source: source,
       status: RecordingStatus.ready,
       diarizationEnabled: diarizationEnabled,
@@ -155,6 +267,46 @@ class LocalAiPipeline {
     );
   }
 
+  /// Transcribes a rolling WAV chunk for optional live transcription during
+  /// recording (when enabled in Settings on capable devices).
+  Future<List<LiveTranscriptSegment>> transcribeLiveChunk(
+    LiveTranscriptionChunk chunk, {
+    required Map<String, String> installedModelPaths,
+    bool useGpu = true,
+  }) async {
+    final models = ResolvedLocalModels.fromInstalledPaths(installedModelPaths);
+    final whisperModel = models.whisperModelPath;
+    if (!capabilities.whisperEnabled || whisperModel == null) {
+      return const [];
+    }
+
+    final result = await Isolate.run(() {
+      final bridge = SpeechieCoreBridge.tryLoad();
+      if (!bridge.isAvailable) return null;
+      return bridge.transcribeWavFile(
+        wavPath: chunk.chunkWavPath,
+        whisperModelPath: whisperModel,
+        useGpu: useGpu,
+      );
+    });
+
+    if (result == null || result.segments.isEmpty) {
+      return const [];
+    }
+
+    return result.segments
+        .where((s) => s.text.trim().isNotEmpty)
+        .map(
+          (s) => LiveTranscriptSegment(
+            startMs: chunk.windowStartMs + s.startMs,
+            endMs: chunk.windowStartMs + s.endMs,
+            text: s.text.trim(),
+            isInterim: true,
+          ),
+        )
+        .toList();
+  }
+
   /// Generates a summary for [detail] in any of the 7 built-in styles or a
   /// custom prompt, automatically applying map-reduce chunking if the
   /// transcript exceeds the local context budget.
@@ -165,59 +317,102 @@ class LocalAiPipeline {
     String targetLanguage = 'auto',
     String? customPrompt,
     int maxCharsPerChunk = 8000,
+    Map<String, String> installedModelPaths = const {},
+    bool useGpu = true,
   }) async {
     final transcript = SpeakerNameSyncService.formatTranscript(
       detail.segments,
       detail.speakers,
     );
 
-    // Prepare chunks using the shared map-reduce chunker.
     final chunks = SummaryPromptEngine.chunkTranscript(
       transcript,
       maxCharsPerChunk: maxCharsPerChunk,
     );
 
-    // Build the exact prompt(s) that llama.cpp receives once GGUF weights are
-    // loaded; when no GGUF runtime is loaded yet, run the deterministic local
-    // extractive synthesizer so all 7 styles work cleanly offline in tests/MVP.
-    if (chunks.length > 1) {
-      final partials = <String>[];
-      for (var i = 0; i < chunks.length; i++) {
-        SummaryPromptEngine.buildMapChunkPrompt(
-          chunkText: chunks[i],
-          chunkIndex: i,
-          totalChunks: chunks.length,
+    final models = ResolvedLocalModels.fromInstalledPaths(installedModelPaths);
+    String? generatedMarkdown;
+    String modelLabel =
+        'Lokaal extractiemodel (download GGUF voor volledig taalmodel)';
+
+    // Run real llama.cpp GGUF inference in a background isolate when available.
+    if (capabilities.llamaEnabled &&
+        models.llmModelPath != null &&
+        chunks.isNotEmpty) {
+      final llmPath = models.llmModelPath!;
+      final nGpuLayers = useGpu ? 99 : 0;
+
+      generatedMarkdown = await Isolate.run(() {
+        final bridge = SpeechieCoreBridge.tryLoad();
+        if (!bridge.isAvailable) return null;
+
+        if (chunks.length == 1) {
+          final prompt = SummaryPromptEngine.buildPrompt(
+            styleKey: styleKey,
+            transcriptText: chunks.first,
+            targetLanguage: targetLanguage,
+            customPrompt: customPrompt,
+          );
+          return bridge.generateSummaryText(
+            modelPath: llmPath,
+            systemPrompt: prompt.systemPrompt,
+            userPrompt: prompt.userPrompt,
+            nGpuLayers: nGpuLayers,
+          );
+        }
+
+        // Hierarchical Map-Reduce for long transcripts.
+        final partials = <String>[];
+        for (var i = 0; i < chunks.length; i++) {
+          final mapPrompt = SummaryPromptEngine.buildMapChunkPrompt(
+            chunkText: chunks[i],
+            chunkIndex: i,
+            totalChunks: chunks.length,
+            targetLanguage: targetLanguage,
+          );
+          final part = bridge.generateSummaryText(
+            modelPath: llmPath,
+            systemPrompt: mapPrompt.systemPrompt,
+            userPrompt: mapPrompt.userPrompt,
+            nGpuLayers: nGpuLayers,
+            maxTokens: 384,
+          );
+          if (part != null && part.trim().isNotEmpty) {
+            partials.add(part.trim());
+          }
+        }
+        if (partials.isEmpty) return null;
+
+        final reducePrompt = SummaryPromptEngine.buildReducePrompt(
+          styleKey: styleKey,
+          partialSummaries: partials,
           targetLanguage: targetLanguage,
+          customPrompt: customPrompt,
         );
-        partials.add(_synthesizeLocally(
-          styleKey: 'key_points',
-          detail: detail,
-          transcriptChunk: chunks[i],
-          targetLanguage: targetLanguage,
-        ));
+        return bridge.generateSummaryText(
+          modelPath: llmPath,
+          systemPrompt: reducePrompt.systemPrompt,
+          userPrompt: reducePrompt.userPrompt,
+          nGpuLayers: nGpuLayers,
+          maxTokens: 768,
+        );
+      });
+
+      if (generatedMarkdown != null && generatedMarkdown.trim().isNotEmpty) {
+        modelLabel = 'llama.cpp · ${p.basename(llmPath)}';
       }
-      SummaryPromptEngine.buildReducePrompt(
-        styleKey: styleKey,
-        partialSummaries: partials,
-        targetLanguage: targetLanguage,
-        customPrompt: customPrompt,
-      );
-    } else {
-      SummaryPromptEngine.buildPrompt(
-        styleKey: styleKey,
-        transcriptText: transcript,
-        targetLanguage: targetLanguage,
-        customPrompt: customPrompt,
-      );
     }
 
-    final markdown = _synthesizeLocally(
-      styleKey: styleKey,
-      detail: detail,
-      transcriptChunk: transcript,
-      targetLanguage: targetLanguage,
-      customPrompt: customPrompt,
-    );
+    final markdown =
+        (generatedMarkdown != null && generatedMarkdown.trim().isNotEmpty)
+            ? generatedMarkdown.trim()
+            : _synthesizeLocally(
+                styleKey: styleKey,
+                detail: detail,
+                transcriptChunk: transcript,
+                targetLanguage: targetLanguage,
+                customPrompt: customPrompt,
+              );
 
     final summaryId = _uuid.v4();
     final actionItems = styleKey == BuiltInSummaryStyle.actionItems.key
@@ -236,9 +431,7 @@ class LocalAiPipeline {
       customPrompt: customPrompt,
       targetLanguage: targetLanguage,
       contentMarkdown: markdown,
-      modelName: capabilities.llamaEnabled
-          ? 'llama.cpp (local GGUF)'
-          : 'Lokaal extractiemodel (download GGUF voor volledig taalmodel)',
+      modelName: modelLabel,
       createdAt: DateTime.now(),
       actionItems: actionItems,
     );

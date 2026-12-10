@@ -1,0 +1,3 @@
+_speechie_whisper_backend_init
+_speechie_whisper_backend_transcribe
+_speechie_whisper_backend_free

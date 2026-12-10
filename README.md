@@ -39,13 +39,17 @@ cmake --build build/speechie_core
 ctest --test-dir build/speechie_core --output-on-failure
 ```
 
-Met echte AI-engines (`whisper.cpp`, `llama.cpp`, `sherpa-onnx`) en GPU-versnelling:
+Met echte AI-engines (`whisper.cpp`, `llama.cpp`, `sherpa-onnx`) en end-to-end inferentietests:
 ```bash
-cmake -S native/speechie_core -B build/speechie_core -G Ninja \
+./scripts/build_native_ai.sh --download-test-models
+```
+Of handmatig via CMake (met bijv. Vulkan/Metal):
+```bash
+cmake -S native/speechie_core -B build/speechie_core_ai -G Ninja \
   -DSPEECHIE_ENABLE_WHISPER=ON \
   -DSPEECHIE_ENABLE_LLAMA=ON \
   -DSPEECHIE_ENABLE_VULKAN=ON
-cmake --build build/speechie_core
+cmake --build build/speechie_core_ai
 ```
 
 ### Flutter app starten & testen

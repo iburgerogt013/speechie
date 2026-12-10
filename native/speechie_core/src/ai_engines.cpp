@@ -2,11 +2,10 @@
 
 #include <cstdlib>
 #include <cstring>
-#include <string>
-#include <vector>
+#include <new>
 
 #ifdef SPEECHIE_HAS_WHISPER
-#include "whisper.h"
+#include "whisper_backend.h"
 #endif
 
 #ifdef SPEECHIE_HAS_SHERPA
@@ -14,24 +13,20 @@
 #endif
 
 #ifdef SPEECHIE_HAS_LLAMA
-#include "llama.h"
+#include "llama_backend.h"
 #endif
 
 namespace {
 
-char* alloc_cstr(const std::string& s) {
-    char* out = static_cast<char*>(std::malloc(s.size() + 1));
-    if (out) {
-        std::memcpy(out, s.c_str(), s.size() + 1);
-    }
-    return out;
+void* speechie_core_alloc(size_t size) {
+    return std::malloc(size);
 }
 
 }  // namespace
 
 struct speechie_whisper_ctx {
 #ifdef SPEECHIE_HAS_WHISPER
-    whisper_context* raw = nullptr;
+    speechie_whisper_backend_ctx_t* raw = nullptr;
 #else
     int unused = 0;
 #endif
@@ -47,9 +42,7 @@ struct speechie_diarizer_ctx {
 
 struct speechie_llm_ctx {
 #ifdef SPEECHIE_HAS_LLAMA
-    llama_model* model = nullptr;
-    llama_context* ctx = nullptr;
-    int32_t n_ctx = 4096;
+    speechie_llama_backend_ctx_t* raw = nullptr;
 #else
     int unused = 0;
 #endif
@@ -93,18 +86,16 @@ speechie_status_t speechie_whisper_init(
     *out_ctx = nullptr;
 
 #ifdef SPEECHIE_HAS_WHISPER
-    whisper_context_params cparams = whisper_context_default_params();
-    cparams.use_gpu = use_gpu;
-    whisper_context* raw = whisper_init_from_file_with_params(model_path, cparams);
-    if (!raw && use_gpu) {
-        // Automatic graceful fallback to CPU if GPU init fails
-        cparams.use_gpu = false;
-        raw = whisper_init_from_file_with_params(model_path, cparams);
+    speechie_whisper_backend_ctx_t* raw = nullptr;
+    const speechie_status_t st = speechie_whisper_backend_init(model_path, use_gpu, &raw);
+    if (st != SPEECHIE_OK) {
+        return st;
     }
-    if (!raw) {
-        return SPEECHIE_ERR_MODEL_LOAD;
+    auto* wrapper = new (std::nothrow) speechie_whisper_ctx();
+    if (!wrapper) {
+        speechie_whisper_backend_free(raw);
+        return SPEECHIE_ERR_OUT_OF_MEMORY;
     }
-    auto* wrapper = new speechie_whisper_ctx();
     wrapper->raw = raw;
     *out_ctx = wrapper;
     return SPEECHIE_OK;
@@ -129,82 +120,16 @@ speechie_status_t speechie_whisper_transcribe(
     std::memset(out_transcript, 0, sizeof(*out_transcript));
 
 #ifdef SPEECHIE_HAS_WHISPER
-    whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-    params.n_threads = n_threads > 0 ? n_threads : 4;
-    params.print_progress = false;
-    params.print_realtime = false;
-    params.print_timestamps = false;
-    params.print_special = false;
-    params.translate = false;
-    params.token_timestamps = true;
-    params.language = (language_hint_or_null && std::strlen(language_hint_or_null) > 0)
-                          ? language_hint_or_null
-                          : "auto";
-
-    struct ProgressState {
-        speechie_progress_cb cb;
-        void* user_data;
-        bool cancelled = false;
-    } pstate{progress_cb, user_data, false};
-
-    if (progress_cb) {
-        params.progress_callback = [](whisper_context*, whisper_state*, int progress, void* ud) {
-            auto* st = static_cast<ProgressState*>(ud);
-            if (st && st->cb) {
-                if (!st->cb(static_cast<float>(progress) / 100.0f, st->user_data)) {
-                    st->cancelled = true;
-                }
-            }
-        };
-        params.progress_callback_user_data = &pstate;
-        params.abort_callback = [](void* ud) -> bool {
-            auto* st = static_cast<ProgressState*>(ud);
-            return st && st->cancelled;
-        };
-        params.abort_callback_user_data = &pstate;
-    }
-
-    const int rc = whisper_full(ctx->raw, params, pcm_16k_mono, static_cast<int>(sample_count));
-    if (pstate.cancelled) {
-        return SPEECHIE_ERR_CANCELLED;
-    }
-    if (rc != 0) {
-        return SPEECHIE_ERR_INFERENCE;
-    }
-
-    const int n_segs = whisper_full_n_segments(ctx->raw);
-    auto* segs = static_cast<speechie_segment_t*>(
-        std::calloc(static_cast<size_t>(n_segs > 0 ? n_segs : 1), sizeof(speechie_segment_t)));
-    if (!segs) {
-        return SPEECHIE_ERR_OUT_OF_MEMORY;
-    }
-
-    size_t valid_count = 0;
-    for (int i = 0; i < n_segs; ++i) {
-        const char* raw_text = whisper_full_get_segment_text(ctx->raw, i);
-        std::string txt = raw_text ? raw_text : "";
-        // Trim leading/trailing whitespace
-        const size_t first = txt.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) {
-            continue;
-        }
-        const size_t last = txt.find_last_not_of(" \t\r\n");
-        txt = txt.substr(first, last - first + 1);
-
-        segs[valid_count].start_ms = whisper_full_get_segment_t0(ctx->raw, i) * 10;
-        segs[valid_count].end_ms = whisper_full_get_segment_t1(ctx->raw, i) * 10;
-        segs[valid_count].speaker_index = -1;
-        segs[valid_count].text = alloc_cstr(txt);
-        ++valid_count;
-    }
-
-    const int lang_id = whisper_full_lang_id(ctx->raw);
-    const char* lang_str = whisper_lang_str(lang_id);
-
-    out_transcript->segments = segs;
-    out_transcript->segment_count = valid_count;
-    out_transcript->detected_language = alloc_cstr(lang_str ? lang_str : "und");
-    return SPEECHIE_OK;
+    return speechie_whisper_backend_transcribe(
+        ctx->raw,
+        pcm_16k_mono,
+        sample_count,
+        language_hint_or_null,
+        n_threads,
+        progress_cb,
+        user_data,
+        speechie_core_alloc,
+        out_transcript);
 #else
     (void)language_hint_or_null;
     (void)n_threads;
@@ -220,7 +145,7 @@ void speechie_whisper_free(speechie_whisper_ctx_t* ctx) {
     }
 #ifdef SPEECHIE_HAS_WHISPER
     if (ctx->raw) {
-        whisper_free(ctx->raw);
+        speechie_whisper_backend_free(ctx->raw);
     }
 #endif
     delete ctx;
@@ -256,7 +181,11 @@ speechie_status_t speechie_diarizer_init(
     if (!raw) {
         return SPEECHIE_ERR_MODEL_LOAD;
     }
-    auto* wrapper = new speechie_diarizer_ctx();
+    auto* wrapper = new (std::nothrow) speechie_diarizer_ctx();
+    if (!wrapper) {
+        SherpaOnnxDestroyOfflineSpeakerDiarization(raw);
+        return SPEECHIE_ERR_OUT_OF_MEMORY;
+    }
     wrapper->raw = raw;
     *out_ctx = wrapper;
     return SPEECHIE_OK;
@@ -279,14 +208,22 @@ speechie_status_t speechie_diarizer_run(
     std::memset(out_diarization, 0, sizeof(*out_diarization));
 
 #ifdef SPEECHIE_HAS_SHERPA
-    (void)num_speakers_hint_or_zero;
-    (void)cluster_threshold;
+    SherpaOnnxOfflineSpeakerDiarizationConfig runtime_cfg{};
+    runtime_cfg.clustering.num_clusters =
+        num_speakers_hint_or_zero > 0 ? num_speakers_hint_or_zero : -1;
+    runtime_cfg.clustering.threshold =
+        cluster_threshold > 0.0f ? cluster_threshold : 0.5f;
+    SherpaOnnxOfflineSpeakerDiarizationSetConfig(ctx->raw, &runtime_cfg);
+
     const SherpaOnnxOfflineSpeakerDiarizationResult* result =
-        SherpaOnnxOfflineSpeakerDiarizationProcess(ctx->raw, pcm_16k_mono, static_cast<int32_t>(sample_count));
+        SherpaOnnxOfflineSpeakerDiarizationProcess(
+            ctx->raw, pcm_16k_mono, static_cast<int32_t>(sample_count));
     if (!result) {
         return SPEECHIE_ERR_INFERENCE;
     }
     const int32_t n = SherpaOnnxOfflineSpeakerDiarizationResultGetNumSegments(result);
+    const int32_t reported_speakers =
+        SherpaOnnxOfflineSpeakerDiarizationResultGetNumSpeakers(result);
     const SherpaOnnxOfflineSpeakerDiarizationSegment* segs =
         SherpaOnnxOfflineSpeakerDiarizationResultSortByStartTime(result);
 
@@ -313,7 +250,7 @@ speechie_status_t speechie_diarizer_run(
 
     out_diarization->intervals = out_ivs;
     out_diarization->interval_count = static_cast<size_t>(n);
-    out_diarization->speaker_count = max_spk + 1;
+    out_diarization->speaker_count = reported_speakers > 0 ? reported_speakers : (max_spk + 1);
     return SPEECHIE_OK;
 #else
     (void)num_speakers_hint_or_zero;
@@ -347,32 +284,18 @@ speechie_status_t speechie_llm_init(
     *out_ctx = nullptr;
 
 #ifdef SPEECHIE_HAS_LLAMA
-    llama_backend_init();
-    llama_model_params mparams = llama_model_default_params();
-    mparams.n_gpu_layers = n_gpu_layers;
-
-    llama_model* model = llama_model_load_from_file(model_path, mparams);
-    if (!model && n_gpu_layers != 0) {
-        // Automatic graceful fallback to CPU
-        mparams.n_gpu_layers = 0;
-        model = llama_model_load_from_file(model_path, mparams);
+    speechie_llama_backend_ctx_t* raw = nullptr;
+    const speechie_status_t st = speechie_llama_backend_init(
+        model_path, n_ctx, n_gpu_layers, &raw);
+    if (st != SPEECHIE_OK) {
+        return st;
     }
-    if (!model) {
-        return SPEECHIE_ERR_MODEL_LOAD;
+    auto* wrapper = new (std::nothrow) speechie_llm_ctx();
+    if (!wrapper) {
+        speechie_llama_backend_free(raw);
+        return SPEECHIE_ERR_OUT_OF_MEMORY;
     }
-
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = n_ctx > 0 ? static_cast<uint32_t>(n_ctx) : 4096u;
-    llama_context* ctx = llama_init_from_model(model, cparams);
-    if (!ctx) {
-        llama_model_free(model);
-        return SPEECHIE_ERR_MODEL_LOAD;
-    }
-
-    auto* wrapper = new speechie_llm_ctx();
-    wrapper->model = model;
-    wrapper->ctx = ctx;
-    wrapper->n_ctx = static_cast<int32_t>(cparams.n_ctx);
+    wrapper->raw = raw;
     *out_ctx = wrapper;
     return SPEECHIE_OK;
 #else
@@ -397,71 +320,16 @@ speechie_status_t speechie_llm_generate(
     *out_full_response_utf8 = nullptr;
 
 #ifdef SPEECHIE_HAS_LLAMA
-    const llama_vocab* vocab = llama_model_get_vocab(ctx->model);
-    std::string prompt;
-    if (system_prompt_utf8 && std::strlen(system_prompt_utf8) > 0) {
-        prompt += "<|im_start|>system\n";
-        prompt += system_prompt_utf8;
-        prompt += "<|im_end|>\n";
-    }
-    prompt += "<|im_start|>user\n";
-    prompt += user_prompt_utf8;
-    prompt += "<|im_end|>\n<|im_start|>assistant\n";
-
-    const int n_prompt = -llama_tokenize(
-        vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()), nullptr, 0, true, true);
-    if (n_prompt <= 0) {
-        return SPEECHIE_ERR_INFERENCE;
-    }
-    std::vector<llama_token> prompt_tokens(static_cast<size_t>(n_prompt));
-    if (llama_tokenize(
-            vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
-            prompt_tokens.data(), n_prompt, true, true) < 0) {
-        return SPEECHIE_ERR_INFERENCE;
-    }
-
-    llama_memory_clear(llama_get_memory(ctx->ctx), true);
-
-    llama_batch batch = llama_batch_get_one(prompt_tokens.data(), static_cast<int32_t>(prompt_tokens.size()));
-    if (llama_decode(ctx->ctx, batch) != 0) {
-        return SPEECHIE_ERR_INFERENCE;
-    }
-
-    auto sparams = llama_sampler_chain_default_params();
-    llama_sampler* sampler = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(sampler, llama_sampler_init_temp(temperature > 0.0f ? temperature : 0.3f));
-    llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
-
-    std::string output;
-    const int32_t limit = max_tokens > 0 ? max_tokens : 1024;
-    for (int32_t i = 0; i < limit; ++i) {
-        const llama_token token = llama_sampler_sample(sampler, ctx->ctx, -1);
-        if (llama_vocab_is_eog(vocab, token)) {
-            break;
-        }
-
-        char piece[256];
-        const int n_piece = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, true);
-        if (n_piece > 0) {
-            std::string tok_str(piece, static_cast<size_t>(n_piece));
-            output += tok_str;
-            if (token_cb && !token_cb(tok_str.c_str(), user_data)) {
-                llama_sampler_free(sampler);
-                *out_full_response_utf8 = alloc_cstr(output);
-                return SPEECHIE_ERR_CANCELLED;
-            }
-        }
-
-        llama_token next_tok = token;
-        llama_batch next_batch = llama_batch_get_one(&next_tok, 1);
-        if (llama_decode(ctx->ctx, next_batch) != 0) {
-            break;
-        }
-    }
-
-    llama_sampler_free(sampler);
-    *out_full_response_utf8 = alloc_cstr(output);
-    return SPEECHIE_OK;
+    return speechie_llama_backend_generate(
+        ctx->raw,
+        system_prompt_utf8,
+        user_prompt_utf8,
+        max_tokens,
+        temperature,
+        token_cb,
+        user_data,
+        speechie_core_alloc,
+        out_full_response_utf8);
 #else
     (void)system_prompt_utf8;
     (void)max_tokens;
@@ -477,11 +345,8 @@ void speechie_llm_free(speechie_llm_ctx_t* ctx) {
         return;
     }
 #ifdef SPEECHIE_HAS_LLAMA
-    if (ctx->ctx) {
-        llama_free(ctx->ctx);
-    }
-    if (ctx->model) {
-        llama_model_free(ctx->model);
+    if (ctx->raw) {
+        speechie_llama_backend_free(ctx->raw);
     }
 #endif
     delete ctx;

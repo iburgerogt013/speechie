@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,7 +17,8 @@ import '../settings/settings_screen.dart';
 /// Adaptive cross-platform shell:
 /// - Desktop (>= 840px): Editorial navigation rail + master/detail split view
 ///   + drag-and-drop audio import anywhere in the window.
-/// - Mobile (< 840px): Compact focus-flow with bottom navigation bar.
+/// - Mobile (< 840px): Compact focus-flow with bottom navigation bar + Android
+///   Share Intent receiver.
 class AdaptiveShell extends ConsumerStatefulWidget {
   const AdaptiveShell({super.key});
 
@@ -26,20 +29,53 @@ class AdaptiveShell extends ConsumerStatefulWidget {
 class _AdaptiveShellState extends ConsumerState<AdaptiveShell> {
   int _tabIndex = 0;
   bool _isDragging = false;
+  StreamSubscription<List<String>>? _shareSub;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _initAndroidShare());
+  }
+
+  @override
+  void dispose() {
+    _shareSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _initAndroidShare() async {
+    final androidPlatform = ref.read(androidPlatformServiceProvider);
+    if (!androidPlatform.isSupported) return;
+
+    final initialPaths = await androidPlatform.getInitialSharedAudioPaths();
+    if (initialPaths.isNotEmpty && mounted) {
+      await _importExternalPaths(initialPaths);
+    }
+
+    _shareSub = androidPlatform.sharedAudioPathsStream.listen((paths) {
+      if (paths.isNotEmpty && mounted) {
+        _importExternalPaths(paths);
+      }
+    });
+  }
 
   Future<void> _handleDroppedFiles(DropDoneDetails details) async {
     setState(() => _isDragging = false);
     if (details.files.isEmpty) return;
+    await _importExternalPaths(details.files.map((f) => f.path).toList());
+  }
 
+  Future<void> _importExternalPaths(List<String> paths) async {
     final l10n = AppLocalizations.of(context)!;
     final pipeline = ref.read(aiPipelineProvider);
     final repo = ref.read(recordingRepositoryProvider);
+    final settings = ref.read(appSettingsProvider);
+    final installed = await repo.listInstalledModelPaths();
 
     String? lastImportedId;
-    for (final xfile in details.files) {
-      final path = xfile.path;
+    for (final path in paths) {
       final ext = p.extension(path).toLowerCase();
-      const allowed = {'.wav', '.mp3', '.m4a', '.ogg', '.flac', '.mp4', '.webm'};
+      const allowed = {'.wav', '.mp3', '.m4a', '.ogg', '.flac', '.mp4', '.webm', '.opus', '.aac'};
       if (!allowed.contains(ext)) continue;
 
       final result = await pipeline.processAudioFile(
@@ -48,6 +84,8 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> {
         source: RecordingSource.importedFile,
         diarizationEnabled: true,
         defaultSpeakerPrefix: l10n.speakerDefaultLabel(1).replaceAll(' 1', ''),
+        installedModelPaths: installed,
+        useGpu: settings.gpuAcceleration,
       );
       await repo.saveFullRecording(
         recording: result.recording,
@@ -57,7 +95,7 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> {
       lastImportedId = result.recording.id;
     }
 
-    if (lastImportedId != null) {
+    if (lastImportedId != null && mounted) {
       ref.read(dataRevisionProvider.notifier).bump();
       ref.read(selectedRecordingIdProvider.notifier).select(lastImportedId);
       setState(() => _tabIndex = 0);

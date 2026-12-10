@@ -262,14 +262,20 @@ class _RecordingDetailScreenState extends ConsumerState<RecordingDetailScreen>
   }) async {
     setState(() => _isGenerating = true);
     try {
+      final repo = ref.read(recordingRepositoryProvider);
+      final settings = ref.read(appSettingsProvider);
+      final installed = await repo.listInstalledModelPaths();
+
       final summary = await ref.read(aiPipelineProvider).generateSummary(
             detail: detail,
             styleKey: styleKey,
             styleTitle: styleTitle,
             targetLanguage: _targetLanguage,
             customPrompt: customPrompt,
+            installedModelPaths: installed,
+            useGpu: settings.gpuAcceleration,
           );
-      await ref.read(recordingRepositoryProvider).saveSummary(summary);
+      await repo.saveSummary(summary);
       ref.read(dataRevisionProvider.notifier).bump();
     } finally {
       if (mounted) {
