@@ -1,0 +1,67 @@
+# Speechie — Faseringsplan (Roadmap)
+
+Dit faseringsplan verdeelt de bouw van Speechie in vier logische, testbare mijlpalen. Elke fase levert een werkend, verifieerbaar geheel op dat op de gedeelde codebasis voortbouwt.
+
+---
+
+## Fase 1 — Fundament, Native Core & Werkende Kernflow (MVP)
+**Doel:** Een volledige, lokaal werkende cross-platform applicatie (Flutter + C++ FFI core) waarin je audio kunt opnemen of importeren, lokaal transcriberen met optionele sprekerherkenning, sprekers hernoemen, samenvatten in alle 7+ stijlen en resultaten exporteren.
+
+- [x] Architectuur- en faseringsdocumentatie (`docs/ARCHITECTURE.md`, `docs/ROADMAP.md`)
+- [x] MIT-licentie en bijgewerkte `README.md`
+- [x] Flutter-projectstructuur voor Android, Windows, macOS en Linux met:
+  - Nederlands & Engels (`l10n/app_nl.arb`, `l10n/app_en.arb`)
+  - Rustig redactioneel ontwerp (licht + donker thema, adaptieve desktop split-view & mobiele focus-flow)
+  - Lokale SQLite-opslag (met FTS5 full-text search, mappen & tags)
+- [x] Native C++ core (`native/speechie_core` via CMake + `dart:ffi`):
+  - Stabiele C ABI (`speechie_core.h`)
+  - Permissieve audio-decoder (WAV + resampler naar 16 kHz mono PCM)
+  - `whisper.cpp` integratie-wrapper (meertalige transcriptie + timestamps + voortgangscallbacks)
+  - `sherpa-onnx` diarisatie-wrapper & C++ turn-alignment (`speechie_align_speakers`)
+  - `llama.cpp` integratie-wrapper (GGUF LLM-samenvattingen met streaming output + map-reduce chunking voor lange opnames)
+  - Metal / Vulkan / CUDA CMake-configuratie met automatische CPU-fallback
+- [x] Kernfeatures in de UI:
+  - Onboarding & Modelbeheer (profielen Licht/Gebalanceerd/Hoge kwaliteit, SHA-256 downloadverificatie, handmatige lokale modelimport)
+  - Opnemen via microfoon & importeren van audiobestanden (incl. desktop drag-and-drop)
+  - Transcriptieweergave met klikbare timestamps & geïntegreerde audiospeler
+  - Sprekers hernoemen (globaal + losse beurt hertoewijzen), tekst corrigeren, en automatische naam-synchronisatie naar bestaande samenvattingen
+  - Alle 7 samenvattingsstijlen (*Kort*, *Kernpunten*, *Actiepunten* met interactieve checklist, *Notulen*, *Eenvoudige taal B1*, *Uitgebreid*, *Eigen opdracht* + opslaan als eigen stijl), meerdere samenvattingen per opname, optionele uitvoertaal
+  - Export: Klembord, Markdown (`.md`), platte tekst (`.txt`), ondertiteling (`.srt` / `.vtt`), PDF (`.pdf`), Word (`.docx`) en lokale back-up (`.speechie-backup.zip`)
+- [x] Geautomatiseerde tests (Dart unit-/widgettests + FFI-integratietest + C++ core unit tests) & basis-CI (`.github/workflows/ci.yml`)
+
+---
+
+## Fase 2 — Platform-specifieke Audio & Geavanceerde Verwerking
+**Doel:** Volledige native audio-integratie op elk besturingssysteem en optionele live-transcriptie.
+
+- [ ] **Android Foreground Service** voor betrouwbare achtergrondopname (scherm uit / wisselen van app) met crash-veilige schijfopslag
+- [ ] **Android Share Intent** (*Delen naar Speechie* vanuit WhatsApp, spraakmemo's, bestanden, enz.)
+- [ ] **Desktop systeemgeluid (vergaderopname):**
+  - Windows: WASAPI loopback + microfoon-mix
+  - macOS: ScreenCaptureKit audio + microfoon-mix
+  - Linux: PipeWire / PulseAudio monitor + microfoon-mix
+- [ ] **Video/M4A native decodering** via platform-codecs (Android `MediaCodec`, macOS `AudioToolbox`, Windows `MediaFoundation`)
+- [ ] **Optionele live-transcriptie** tijdens het opnemen (instelbaar in Instellingen, met automatische eindpas voor sprekerdiarisatie na het stoppen)
+
+---
+
+## Fase 3 — Beveiliging, Back-up & Opslagbeheer
+**Doel:** Maximale privacybescherming op het apparaat zelf en cloudloze overdraagbaarheid.
+
+- [ ] Optionele **SQLCipher-versleuteling** van de lokale database + versleutelde audio-opslag via OS Keystore
+- [ ] Optionele **app-vergrendeling** (biometrie / vingerafdruk / FaceID / PIN)
+- [ ] **Audio-opruimbeheer**: handmatig of automatisch (na X dagen) originele audio verwijderen terwijl transcriptie, sprekers en samenvattingen bewaard blijven
+- [ ] **Versleutelde lokale back-up** (`.speechie-backup.zip` met AES-256-GCM): exporteren en importeren tussen telefoon en computer zonder cloud
+
+---
+
+## Fase 4 — Packaging, CI/CD & Distributie
+**Doel:** Herhaalbare releases voor alle vier platforms vanuit één GitHub Actions pipeline.
+
+- [ ] GitHub Actions CI voor lint, tests en native builds op Linux, Windows, macOS en Android
+- [ ] Geautomatiseerde GitHub Releases:
+  - Android: signed APK & AAB (arm64-v8a, armeabi-v7a, x86_64)
+  - Windows: MSIX / installer + portable ZIP (Vulkan + optioneel CUDA)
+  - macOS: universal DMG (Apple Silicon + Intel, Metal)
+  - Linux: AppImage + `.deb` / tarball
+- [ ] Voorbereiding voor distributiekanalen: F-Droid metadata, Google Play Store, Homebrew Cask, Winget manifest
