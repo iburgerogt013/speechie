@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:speechie/core/security/local_crypto_service.dart';
 import 'package:speechie/data/database/speechie_database.dart';
 import 'package:speechie/data/repositories/recording_repository.dart';
 import 'package:speechie/domain/models/recording.dart';
@@ -8,7 +9,7 @@ import 'package:speechie/ffi/speechie_core_bindings.dart';
 import 'package:speechie/services/pipeline/local_ai_pipeline.dart';
 
 void main() {
-  group('RecordingRepository (SQLite + FTS5)', () {
+  group('RecordingRepository (SQLite + FTS5 + AES-256-GCM)', () {
     late SpeechieDatabase db;
     late RecordingRepository repo;
 
@@ -98,6 +99,43 @@ void main() {
       expect(finalDetail!.recording.audioDeleted, isTrue);
       expect(finalDetail.segments.first.text, 'Aangepaste tekst met vakterm.');
       expect(finalDetail.segments.first.isEdited, isTrue);
+    });
+
+    test('migrates database to AES-256-GCM at rest and decrypts transparently on read and search', () async {
+      final pipeline = LocalAiPipeline(SpeechieCoreBridge.tryLoad());
+      final sample = pipeline.createSampleConversation(speakerPrefix: 'Spreker');
+      await repo.saveFullRecording(
+        recording: sample.recording,
+        speakers: sample.speakers,
+        segments: sample.segments,
+      );
+
+      final crypto = LocalCryptoService();
+      final key = crypto.secretKeyFromBase64(crypto.generateDataKeyBase64());
+
+      await repo.migrateEncryption(enable: true, key: key);
+      expect(repo.isEncryptionActive, isTrue);
+
+      // Raw SQLite rows must now hold enc:v1: ciphertext and zero FTS5 plaintext.
+      final rawSegs = await db.db.query('transcript_segments');
+      expect((rawSegs.first['text'] as String), startsWith('enc:v1:'));
+      final rawFts = await db.db.query('search_index');
+      expect(rawFts, isEmpty);
+
+      // Repository reads & searches transparently decrypt.
+      final detail = await repo.getRecordingDetail(sample.recording.id);
+      expect(detail!.recording.title, 'Projectoverleg — Lancering lokale app');
+      expect(detail.segments.first.text, contains('volledig lokaal'));
+      final encryptedSearch = await repo.listRecordings(searchQuery: 'privacybelofte');
+      expect(encryptedSearch, hasLength(1));
+
+      // Migrating back to plaintext restores unencrypted columns and FTS5 index.
+      await repo.migrateEncryption(enable: false, key: key);
+      expect(repo.isEncryptionActive, isFalse);
+      final plainSegs = await db.db.query('transcript_segments');
+      expect((plainSegs.first['text'] as String), isNot(startsWith('enc:v1:')));
+      final restoredFts = await db.db.query('search_index');
+      expect(restoredFts, isNotEmpty);
     });
 
     test('manages folders and custom summary styles', () async {

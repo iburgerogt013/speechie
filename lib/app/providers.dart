@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/security/app_lock_service.dart';
 import '../data/database/speechie_database.dart';
 import '../data/repositories/recording_repository.dart';
 import '../domain/models/recording.dart';
@@ -9,6 +10,7 @@ import '../ffi/speechie_core_bindings.dart';
 import '../services/audio/desktop_loopback_service.dart';
 import '../services/pipeline/local_ai_pipeline.dart';
 import '../services/platform/android_platform_service.dart';
+import '../services/storage/audio_retention_service.dart';
 
 /// Persisted user settings for Speechie.
 @immutable
@@ -19,6 +21,9 @@ class AppSettings {
     this.liveTranscription = false,
     this.gpuAcceleration = true,
     this.encryptionEnabled = false,
+    this.appLockEnabled = false,
+    this.biometricsEnabled = false,
+    this.audioRetentionPolicy = AudioRetentionPolicy.keepForever,
     this.selectedProfile = ModelProfileTier.balanced,
     this.onboardingDone = false,
   });
@@ -28,6 +33,9 @@ class AppSettings {
   final bool liveTranscription;
   final bool gpuAcceleration;
   final bool encryptionEnabled;
+  final bool appLockEnabled;
+  final bool biometricsEnabled;
+  final AudioRetentionPolicy audioRetentionPolicy;
   final ModelProfileTier selectedProfile;
   final bool onboardingDone;
 
@@ -37,6 +45,9 @@ class AppSettings {
     bool? liveTranscription,
     bool? gpuAcceleration,
     bool? encryptionEnabled,
+    bool? appLockEnabled,
+    bool? biometricsEnabled,
+    AudioRetentionPolicy? audioRetentionPolicy,
     ModelProfileTier? selectedProfile,
     bool? onboardingDone,
   }) {
@@ -46,6 +57,9 @@ class AppSettings {
       liveTranscription: liveTranscription ?? this.liveTranscription,
       gpuAcceleration: gpuAcceleration ?? this.gpuAcceleration,
       encryptionEnabled: encryptionEnabled ?? this.encryptionEnabled,
+      appLockEnabled: appLockEnabled ?? this.appLockEnabled,
+      biometricsEnabled: biometricsEnabled ?? this.biometricsEnabled,
+      audioRetentionPolicy: audioRetentionPolicy ?? this.audioRetentionPolicy,
       selectedProfile: selectedProfile ?? this.selectedProfile,
       onboardingDone: onboardingDone ?? this.onboardingDone,
     );
@@ -58,6 +72,10 @@ final sharedPreferencesProvider = Provider<SharedPreferences>((ref) {
 
 final databaseProvider = Provider<SpeechieDatabase>((ref) {
   throw UnimplementedError('databaseProvider must be overridden');
+});
+
+final appLockServiceProvider = Provider<AppLockService>((ref) {
+  return AppLockService();
 });
 
 final recordingRepositoryProvider = Provider<RecordingRepository>((ref) {
@@ -92,6 +110,9 @@ class AppSettingsNotifier extends Notifier<AppSettings> {
   static const _kLive = 'live_transcription';
   static const _kGpu = 'gpu_acceleration';
   static const _kEncrypt = 'encryption_enabled';
+  static const _kAppLock = 'app_lock_enabled';
+  static const _kBiometrics = 'biometrics_enabled';
+  static const _kRetention = 'audio_retention_policy';
   static const _kProfile = 'model_profile';
   static const _kOnboarding = 'onboarding_done';
 
@@ -99,7 +120,8 @@ class AppSettingsNotifier extends Notifier<AppSettings> {
   AppSettings build() {
     final prefs = ref.watch(sharedPreferencesProvider);
     final themeStr = prefs.getString(_kTheme) ?? 'system';
-    final profileStr = prefs.getString(_kProfile) ?? ModelProfileTier.balanced.name;
+    final profileStr =
+        prefs.getString(_kProfile) ?? ModelProfileTier.balanced.name;
     return AppSettings(
       localeCode: prefs.getString(_kLocale) ?? 'nl',
       themeMode: ThemeMode.values.firstWhere(
@@ -109,6 +131,10 @@ class AppSettingsNotifier extends Notifier<AppSettings> {
       liveTranscription: prefs.getBool(_kLive) ?? false,
       gpuAcceleration: prefs.getBool(_kGpu) ?? true,
       encryptionEnabled: prefs.getBool(_kEncrypt) ?? false,
+      appLockEnabled: prefs.getBool(_kAppLock) ?? false,
+      biometricsEnabled: prefs.getBool(_kBiometrics) ?? false,
+      audioRetentionPolicy:
+          AudioRetentionPolicy.fromName(prefs.getString(_kRetention)),
       selectedProfile: ModelProfileTier.values.firstWhere(
         (p) => p.name == profileStr,
         orElse: () => ModelProfileTier.balanced,
@@ -142,6 +168,30 @@ class AppSettingsNotifier extends Notifier<AppSettings> {
     await ref.read(sharedPreferencesProvider).setBool(_kEncrypt, value);
   }
 
+  Future<void> setAppLockEnabled(bool value) async {
+    state = state.copyWith(
+      appLockEnabled: value,
+      biometricsEnabled: value ? state.biometricsEnabled : false,
+    );
+    final prefs = ref.read(sharedPreferencesProvider);
+    await prefs.setBool(_kAppLock, value);
+    if (!value) {
+      await prefs.setBool(_kBiometrics, false);
+    }
+  }
+
+  Future<void> setBiometricsEnabled(bool value) async {
+    state = state.copyWith(biometricsEnabled: value);
+    await ref.read(sharedPreferencesProvider).setBool(_kBiometrics, value);
+  }
+
+  Future<void> setAudioRetentionPolicy(AudioRetentionPolicy policy) async {
+    state = state.copyWith(audioRetentionPolicy: policy);
+    await ref
+        .read(sharedPreferencesProvider)
+        .setString(_kRetention, policy.name);
+  }
+
   Future<void> setSelectedProfile(ModelProfileTier profile) async {
     state = state.copyWith(selectedProfile: profile);
     await ref.read(sharedPreferencesProvider).setString(_kProfile, profile.name);
@@ -157,6 +207,22 @@ class AppSettingsNotifier extends Notifier<AppSettings> {
 
 final appSettingsProvider = NotifierProvider<AppSettingsNotifier, AppSettings>(
   AppSettingsNotifier.new,
+);
+
+/// Tracks whether the current session has been unlocked when app lock is active.
+class AppUnlockedNotifier extends Notifier<bool> {
+  @override
+  bool build() {
+    final lockEnabled = ref.read(appSettingsProvider).appLockEnabled;
+    return !lockEnabled;
+  }
+
+  void unlock() => state = true;
+  void lock() => state = false;
+}
+
+final appUnlockedProvider = NotifierProvider<AppUnlockedNotifier, bool>(
+  AppUnlockedNotifier.new,
 );
 
 /// Search & folder filter state for the recordings library.
@@ -239,4 +305,14 @@ final installedModelsProvider =
     FutureProvider<Map<String, String>>((ref) async {
   ref.watch(dataRevisionProvider);
   return ref.watch(recordingRepositoryProvider).listInstalledModelPaths();
+});
+
+final audioStorageReportProvider =
+    FutureProvider<AudioStorageReport>((ref) async {
+  ref.watch(dataRevisionProvider);
+  final policy = ref.watch(appSettingsProvider).audioRetentionPolicy;
+  return AudioRetentionService.inspectStorage(
+    ref.watch(recordingRepositoryProvider),
+    policy: policy,
+  );
 });

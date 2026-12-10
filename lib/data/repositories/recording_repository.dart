@@ -1,21 +1,143 @@
 import 'dart:io';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/security/local_crypto_service.dart';
 import '../../domain/models/recording.dart';
 import '../../domain/services/speaker_name_sync.dart';
 import '../database/speechie_database.dart';
 
-/// Repository for all local Speechie persistence, FTS5 search, speaker
-/// management, summaries, interactive action items, folders, and custom styles.
+/// Repository for all local Speechie persistence, FTS5 search, optional
+/// AES-256-GCM at-rest encryption, speaker management, summaries, interactive
+/// action items, folders, and custom styles.
 class RecordingRepository {
-  RecordingRepository(this._database);
+  RecordingRepository(
+    this._database, {
+    LocalCryptoService? crypto,
+    SecretKey? encryptionKey,
+  }) : _crypto = crypto ?? LocalCryptoService() {
+    _encryptionKey = encryptionKey;
+  }
 
   final SpeechieDatabase _database;
+  final LocalCryptoService _crypto;
+  SecretKey? _encryptionKey;
   final _uuid = const Uuid();
 
   Database get _db => _database.db;
+
+  bool get isEncryptionActive => _encryptionKey != null;
+
+  void configureEncryption({SecretKey? key}) {
+    _encryptionKey = key;
+  }
+
+  Future<String> _enc(String plaintext) async {
+    final key = _encryptionKey;
+    if (key == null || plaintext.isEmpty) return plaintext;
+    return _crypto.encryptText(plaintext, key);
+  }
+
+  Future<String> _dec(String value) async {
+    final key = _encryptionKey;
+    if (key == null || !_crypto.isEncryptedEnvelope(value)) return value;
+    try {
+      return await _crypto.decryptText(value, key);
+    } on LocalCryptoException {
+      return value;
+    }
+  }
+
+  /// Atomically encrypts or decrypts all sensitive local text fields across
+  /// the SQLite database. When encryption is enabled, plaintext FTS5 entries
+  /// are cleared so no unencrypted transcript/summary text remains on disk.
+  Future<void> migrateEncryption({
+    required bool enable,
+    required SecretKey key,
+  }) async {
+    await _db.transaction((txn) async {
+      final recRows = await txn.query('recordings', columns: ['id', 'title']);
+      for (final row in recRows) {
+        final id = row['id'] as String;
+        final raw = row['title'] as String;
+        final next = enable
+            ? await _crypto.encryptText(raw, key)
+            : await _crypto.decryptText(raw, key);
+        if (next != raw) {
+          await txn.update(
+            'recordings',
+            {'title': next},
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+        }
+      }
+
+      final segRows =
+          await txn.query('transcript_segments', columns: ['id', 'text']);
+      for (final row in segRows) {
+        final id = row['id'] as String;
+        final raw = row['text'] as String;
+        final next = enable
+            ? await _crypto.encryptText(raw, key)
+            : await _crypto.decryptText(raw, key);
+        if (next != raw) {
+          await txn.update(
+            'transcript_segments',
+            {'text': next},
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+        }
+      }
+
+      final sumRows =
+          await txn.query('summaries', columns: ['id', 'content_markdown']);
+      for (final row in sumRows) {
+        final id = row['id'] as String;
+        final raw = row['content_markdown'] as String;
+        final next = enable
+            ? await _crypto.encryptText(raw, key)
+            : await _crypto.decryptText(raw, key);
+        if (next != raw) {
+          await txn.update(
+            'summaries',
+            {'content_markdown': next},
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+        }
+      }
+
+      final itemRows = await txn.query('action_items', columns: ['id', 'text']);
+      for (final row in itemRows) {
+        final id = row['id'] as String;
+        final raw = row['text'] as String;
+        final next = enable
+            ? await _crypto.encryptText(raw, key)
+            : await _crypto.decryptText(raw, key);
+        if (next != raw) {
+          await txn.update(
+            'action_items',
+            {'text': next},
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+        }
+      }
+
+      _encryptionKey = enable ? key : null;
+
+      await txn.delete('search_index');
+      if (!enable) {
+        for (final row in recRows) {
+          await _rebuildSearchIndexTxn(txn, row['id'] as String);
+        }
+      }
+    });
+  }
 
   // ==================== FOLDERS ====================
 
@@ -62,7 +184,9 @@ class RecordingRepository {
     Set<String>? matchingIds;
 
     if (trimmedQuery.isNotEmpty) {
-      matchingIds = await _searchRecordingIds(trimmedQuery);
+      matchingIds = isEncryptionActive
+          ? await _searchEncryptedRecordingIds(trimmedQuery)
+          : await _searchRecordingIds(trimmedQuery);
       if (matchingIds.isEmpty) {
         return const [];
       }
@@ -106,13 +230,54 @@ class RecordingRepository {
       ''', [id]);
 
       recordings.add(
-        _mapRecording(
+        await _mapRecording(
           row,
           tags: tagRows.map((t) => t['name'] as String).toList(),
         ),
       );
     }
     return recordings;
+  }
+
+  Future<Set<String>> _searchEncryptedRecordingIds(String query) async {
+    final lower = query.toLowerCase();
+    final matches = <String>{};
+
+    final recs = await _db.query('recordings', columns: ['id', 'title']);
+    for (final r in recs) {
+      final title = await _dec(r['title'] as String);
+      if (title.toLowerCase().contains(lower)) {
+        matches.add(r['id'] as String);
+      }
+    }
+
+    final segs = await _db.query(
+      'transcript_segments',
+      columns: ['recording_id', 'text'],
+    );
+    for (final s in segs) {
+      final recId = s['recording_id'] as String;
+      if (matches.contains(recId)) continue;
+      final text = await _dec(s['text'] as String);
+      if (text.toLowerCase().contains(lower)) {
+        matches.add(recId);
+      }
+    }
+
+    final sums = await _db.query(
+      'summaries',
+      columns: ['recording_id', 'content_markdown'],
+    );
+    for (final sm in sums) {
+      final recId = sm['recording_id'] as String;
+      if (matches.contains(recId)) continue;
+      final md = await _dec(sm['content_markdown'] as String);
+      if (md.toLowerCase().contains(lower)) {
+        matches.add(recId);
+      }
+    }
+
+    return matches;
   }
 
   Future<Set<String>> _searchRecordingIds(String query) async {
@@ -177,7 +342,7 @@ class RecordingRepository {
       ORDER BY t.name ASC
     ''', [recordingId]);
 
-    final recording = _mapRecording(
+    final recording = await _mapRecording(
       recRows.first,
       tags: tagRows.map((t) => t['name'] as String).toList(),
     );
@@ -196,7 +361,10 @@ class RecordingRepository {
       whereArgs: [recordingId],
       orderBy: 'sort_order ASC',
     );
-    final segments = segRows.map(_mapSegment).toList();
+    final segments = <TranscriptSegment>[];
+    for (final row in segRows) {
+      segments.add(await _mapSegment(row));
+    }
 
     final summaryRows = await _db.query(
       'summaries',
@@ -214,10 +382,14 @@ class RecordingRepository {
         whereArgs: [sumId],
         orderBy: 'sort_order ASC',
       );
+      final actionItems = <ActionItem>[];
+      for (final itemRow in itemRows) {
+        actionItems.add(await _mapActionItem(itemRow));
+      }
       summaries.add(
-        _mapSummary(
+        await _mapSummary(
           sRow,
-          actionItems: itemRows.map(_mapActionItem).toList(),
+          actionItems: actionItems,
         ),
       );
     }
@@ -236,12 +408,18 @@ class RecordingRepository {
     required List<TranscriptSegment> segments,
     List<SummaryRecord> summaries = const [],
   }) async {
+    final storedTitle = await _enc(recording.title);
+    final storedSegTexts = <String, String>{};
+    for (final seg in segments) {
+      storedSegTexts[seg.id] = await _enc(seg.text);
+    }
+
     await _db.transaction((txn) async {
       await txn.insert(
         'recordings',
         {
           'id': recording.id,
-          'title': recording.title,
+          'title': storedTitle,
           'folder_id': recording.folderId,
           'audio_path': recording.audioPath,
           'audio_deleted': recording.audioDeleted ? 1 : 0,
@@ -280,7 +458,7 @@ class RecordingRepository {
             'speaker_id': seg.speakerId,
             'start_ms': seg.startMs,
             'end_ms': seg.endMs,
-            'text': seg.text,
+            'text': storedSegTexts[seg.id]!,
             'is_edited': seg.isEdited ? 1 : 0,
             'sort_order': seg.sortOrder,
           },
@@ -297,10 +475,11 @@ class RecordingRepository {
   }
 
   Future<void> updateRecordingTitle(String recordingId, String title) async {
+    final storedTitle = await _enc(title.trim());
     await _db.update(
       'recordings',
       {
-        'title': title.trim(),
+        'title': storedTitle,
         'updated_at': DateTime.now().millisecondsSinceEpoch,
       },
       where: 'id = ?',
@@ -423,7 +602,7 @@ class RecordingRepository {
 
         for (final sRow in summaryRows) {
           final sumId = sRow['id'] as String;
-          final oldMd = sRow['content_markdown'] as String;
+          final oldMd = await _dec(sRow['content_markdown'] as String);
           final newMd = SpeakerNameSyncService.replaceSpeakerName(
             oldMd,
             oldName: oldDisplayName,
@@ -432,7 +611,7 @@ class RecordingRepository {
           if (newMd != oldMd) {
             await txn.update(
               'summaries',
-              {'content_markdown': newMd},
+              {'content_markdown': await _enc(newMd)},
               where: 'id = ?',
               whereArgs: [sumId],
             );
@@ -445,7 +624,7 @@ class RecordingRepository {
           );
           for (final itemRow in itemRows) {
             final itemId = itemRow['id'] as String;
-            final oldText = itemRow['text'] as String;
+            final oldText = await _dec(itemRow['text'] as String);
             final newText = SpeakerNameSyncService.replaceSpeakerName(
               oldText,
               oldName: oldDisplayName,
@@ -462,7 +641,7 @@ class RecordingRepository {
             if (newText != oldText || newAssignee != oldAssignee) {
               await txn.update(
                 'action_items',
-                {'text': newText, 'assignee': newAssignee},
+                {'text': await _enc(newText), 'assignee': newAssignee},
                 where: 'id = ?',
                 whereArgs: [itemId],
               );
@@ -532,10 +711,11 @@ class RecordingRepository {
     required String segmentId,
     required String newText,
   }) async {
+    final storedText = await _enc(newText.trim());
     await _db.transaction((txn) async {
       await txn.update(
         'transcript_segments',
-        {'text': newText.trim(), 'is_edited': 1},
+        {'text': storedText, 'is_edited': 1},
         where: 'id = ? AND recording_id = ?',
         whereArgs: [segmentId, recordingId],
       );
@@ -672,7 +852,7 @@ class RecordingRepository {
         'style_title': summary.styleTitle,
         'custom_prompt': summary.customPrompt,
         'target_language': summary.targetLanguage,
-        'content_markdown': summary.contentMarkdown,
+        'content_markdown': await _enc(summary.contentMarkdown),
         'model_name': summary.modelName,
         'created_at': summary.createdAt.millisecondsSinceEpoch,
       },
@@ -689,7 +869,7 @@ class RecordingRepository {
       await txn.insert('action_items', {
         'id': item.id,
         'summary_id': summary.id,
-        'text': item.text,
+        'text': await _enc(item.text),
         'assignee': item.assignee,
         'deadline': item.deadline,
         'is_completed': item.isCompleted ? 1 : 0,
@@ -707,6 +887,9 @@ class RecordingRepository {
       where: 'recording_id = ?',
       whereArgs: [recordingId],
     );
+
+    // Do not write plaintext content into FTS5 while at-rest encryption is on.
+    if (isEncryptionActive) return;
 
     final segs = await txn.query(
       'transcript_segments',
@@ -739,16 +922,17 @@ class RecordingRepository {
     }
   }
 
-  Recording _mapRecording(
+  Future<Recording> _mapRecording(
     Map<String, Object?> row, {
     required List<String> tags,
-  }) {
+  }) async {
     final sourceStr = row['source_type'] as String? ?? 'microphone';
     final statusStr = row['status'] as String? ?? 'ready';
+    final title = await _dec(row['title'] as String);
 
     return Recording(
       id: row['id'] as String,
-      title: row['title'] as String,
+      title: title,
       folderId: row['folder_id'] as String?,
       audioPath: row['audio_path'] as String?,
       audioDeleted: (row['audio_deleted'] as int? ?? 0) == 1,
@@ -782,23 +966,23 @@ class RecordingRepository {
     );
   }
 
-  TranscriptSegment _mapSegment(Map<String, Object?> row) {
+  Future<TranscriptSegment> _mapSegment(Map<String, Object?> row) async {
     return TranscriptSegment(
       id: row['id'] as String,
       recordingId: row['recording_id'] as String,
       speakerId: row['speaker_id'] as String?,
       startMs: row['start_ms'] as int,
       endMs: row['end_ms'] as int,
-      text: row['text'] as String,
+      text: await _dec(row['text'] as String),
       isEdited: (row['is_edited'] as int? ?? 0) == 1,
       sortOrder: row['sort_order'] as int,
     );
   }
 
-  SummaryRecord _mapSummary(
+  Future<SummaryRecord> _mapSummary(
     Map<String, Object?> row, {
     required List<ActionItem> actionItems,
-  }) {
+  }) async {
     return SummaryRecord(
       id: row['id'] as String,
       recordingId: row['recording_id'] as String,
@@ -806,18 +990,18 @@ class RecordingRepository {
       styleTitle: row['style_title'] as String,
       customPrompt: row['custom_prompt'] as String?,
       targetLanguage: row['target_language'] as String? ?? 'auto',
-      contentMarkdown: row['content_markdown'] as String,
+      contentMarkdown: await _dec(row['content_markdown'] as String),
       modelName: row['model_name'] as String,
       createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int),
       actionItems: actionItems,
     );
   }
 
-  ActionItem _mapActionItem(Map<String, Object?> row) {
+  Future<ActionItem> _mapActionItem(Map<String, Object?> row) async {
     return ActionItem(
       id: row['id'] as String,
       summaryId: row['summary_id'] as String,
-      text: row['text'] as String,
+      text: await _dec(row['text'] as String),
       assignee: row['assignee'] as String?,
       deadline: row['deadline'] as String?,
       isCompleted: (row['is_completed'] as int? ?? 0) == 1,

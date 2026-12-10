@@ -1,0 +1,17 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=Speechie
+GenericName=Local Speech-to-Text & AI Summarizer
+GenericName[nl]=Lokale spraak-naar-tekst & AI-samenvatter
+Comment=Private, offline speech-to-text, speaker diarization, and AI summarization
+Comment[nl]=Privé, offline spraak-naar-tekst, sprekerherkenning en AI-samenvattingen
+Exec=speechie %F
+Icon=speechie
+Terminal=false
+Categories=AudioVideo;Audio;Office;Utility;
+Keywords=speech;transcription;whisper;summary;diarization;offline;privacy;voice;audio;notes;
+Keywords[nl]=spraak;transcriptie;whisper;samenvatting;sprekerherkenning;offline;privacy;notulen;audio;
+MimeType=audio/wav;audio/x-wav;audio/mpeg;audio/mp4;audio/x-m4a;audio/ogg;audio/flac;audio/webm;
+StartupNotify=true
+StartupWMClass=org.speechie.speechie

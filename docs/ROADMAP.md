@@ -49,20 +49,20 @@ Dit faseringsplan verdeelt de bouw van Speechie in vier logische, testbare mijlp
 ## Fase 3 — Beveiliging, Back-up & Opslagbeheer
 **Doel:** Maximale privacybescherming op het apparaat zelf en cloudloze overdraagbaarheid.
 
-- [ ] Optionele **SQLCipher-versleuteling** van de lokale database + versleutelde audio-opslag via OS Keystore
-- [ ] Optionele **app-vergrendeling** (biometrie / vingerafdruk / FaceID / PIN)
-- [ ] **Audio-opruimbeheer**: handmatig of automatisch (na X dagen) originele audio verwijderen terwijl transcriptie, sprekers en samenvattingen bewaard blijven
-- [ ] **Versleutelde lokale back-up** (`.speechie-backup.zip` met AES-256-GCM): exporteren en importeren tussen telefoon en computer zonder cloud
+- [x] Optionele **AES-256-GCM at-rest versleuteling** van de lokale database (`LocalCryptoService` + atomaire `RecordingRepository.migrateEncryption`) met 256-bit sleutel in OS Keystore (`flutter_secure_storage`)
+- [x] Optionele **app-vergrendeling** (`AppLockService` + `LockScreen`: PBKDF2-gehashte PIN-code + biometrie via `local_auth` voor vingerafdruk / FaceID / Touch ID / Windows Hello)
+- [x] **Audio-opruimbeheer** (`AudioRetentionService`): handmatig of automatisch (7 / 30 / 90 dagen) originele audio verwijderen terwijl transcriptie, sprekers en samenvattingen bewaard blijven
+- [x] **Versleutelde lokale back-up** (`EncryptedBackupService` — `.speechie-backup.zip` met AES-256-GCM + PBKDF2-HMAC-SHA256): volledige bibliotheek exporteren en deduplicerend importeren tussen telefoon en computer zonder cloud
 
 ---
 
 ## Fase 4 — Packaging, CI/CD & Distributie
 **Doel:** Herhaalbare releases voor alle vier platforms vanuit één GitHub Actions pipeline.
 
-- [ ] GitHub Actions CI voor lint, tests en native builds op Linux, Windows, macOS en Android
-- [ ] Geautomatiseerde GitHub Releases:
-  - Android: signed APK & AAB (arm64-v8a, armeabi-v7a, x86_64)
-  - Windows: MSIX / installer + portable ZIP (Vulkan + optioneel CUDA)
+- [x] GitHub Actions CI (`.github/workflows/ci.yml`) voor lint, tests, native C++ core matrix (Ubuntu/macOS/Windows) en Linux release-buildverificatie
+- [x] Geautomatiseerde GitHub Releases (`.github/workflows/release.yml` met `SHA256SUMS.txt`):
+  - Android: split-per-ABI APK (`arm64-v8a`, `armeabi-v7a`, `x86_64`) & AAB + optionele keystore-signing
+  - Windows: portable ZIP (Vulkan + optioneel CUDA)
   - macOS: universal DMG (Apple Silicon + Intel, Metal)
-  - Linux: AppImage + `.deb` / tarball
-- [ ] Voorbereiding voor distributiekanalen: F-Droid metadata, Google Play Store, Homebrew Cask, Winget manifest
+  - Linux: AppImage + portable `.tar.gz` (Vulkan)
+- [x] Distributie-manifests & release-handleiding (`docs/RELEASING.md`): F-Droid (`packaging/fdroid/org.speechie.speechie.yml`), Linux FreeDesktop/AppStream (`packaging/linux/`), Homebrew Cask (`packaging/homebrew/speechie.rb`) en Winget (`packaging/winget/Speechie.Speechie.yaml`)

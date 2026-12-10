@@ -1,0 +1,441 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      enable_ai_engines:
+        description: 'Build native AI engines (whisper.cpp, llama.cpp, sherpa-onnx)'
+        required: false
+        type: boolean
+        default: true
+      enable_cuda:
+        description: 'Enable CUDA GPU backend on Windows/Linux (requires CUDA toolkit)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  ENABLE_AI_ENGINES: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ai_engines }}
+  ENABLE_CUDA: ${{ github.event_name == 'workflow_dispatch' && inputs.enable_cuda }}
+
+jobs:
+  build-android:
+    name: Build Android (Split APKs + AAB)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch packages & generate localizations
+        run: |
+          flutter pub get
+          flutter gen-l10n
+
+      - name: Build Android split APKs and App Bundle
+        env:
+          SPEECHIE_ENABLE_WHISPER: ${{ env.ENABLE_AI_ENGINES == 'true' && 'ON' || 'OFF' }}
+          SPEECHIE_ENABLE_LLAMA: ${{ env.ENABLE_AI_ENGINES == 'true' && 'ON' || 'OFF' }}
+        run: |
+          flutter build apk --release --split-per-abi
+          flutter build appbundle --release
+
+      - name: Stage release artifacts
+        run: |
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/speechie-android-arm64-v8a.apk
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist/speechie-android-armeabi-v7a.apk
+          cp build/app/outputs/flutter-apk/app-x86_64-release.apk dist/speechie-android-x86_64.apk
+          cp build/app/outputs/bundle/release/app-release.aab dist/speechie-android.aab
+
+      - name: Sign Android artifacts (optional keystore)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || \
+             [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] || \
+             [ -z "${ANDROID_KEY_ALIAS:-}" ] || \
+             [ -z "${ANDROID_KEY_PASSWORD:-}" ]; then
+            echo "Android signing secrets not configured; skipping release keystore signing."
+            exit 0
+          fi
+
+          KEYSTORE_PATH="${RUNNER_TEMP}/speechie-release.jks"
+          trap 'rm -f "${KEYSTORE_PATH}"' EXIT
+          echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+
+          BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME}/build-tools"/* | sort -V | tail -n 1)"
+          ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
+          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
+
+          for apk in dist/speechie-android-*.apk; do
+            aligned="${apk}.aligned"
+            "${ZIPALIGN}" -f -p 4 "${apk}" "${aligned}"
+            mv "${aligned}" "${apk}"
+            "${APKSIGNER}" sign \
+              --ks "${KEYSTORE_PATH}" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --key-pass env:ANDROID_KEY_PASSWORD \
+              "${apk}"
+            "${APKSIGNER}" verify --verbose "${apk}"
+          done
+
+          # Strip any debug signature entries from the AAB before re-signing with the release keystore.
+          zip -d dist/speechie-android.aab 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' 'META-INF/*.SF' 'META-INF/MANIFEST.MF' || true
+          jarsigner \
+            -keystore "${KEYSTORE_PATH}" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -keypass:env ANDROID_KEY_PASSWORD \
+            -digestalg SHA-256 \
+            dist/speechie-android.aab \
+            "${ANDROID_KEY_ALIAS}"
+          jarsigner -verify dist/speechie-android.aab
+
+      - name: Generate SHA-256 checksums
+        working-directory: dist
+        run: |
+          for file in speechie-android-*.apk speechie-android.aab; do
+            sha256sum "${file}" > "${file}.sha256"
+          done
+          cat *.sha256
+
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (tar.gz + AppImage)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            curl \
+            file \
+            bzip2 \
+            libgtk-3-dev \
+            liblzma-dev \
+            libstdc++-12-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libsecret-1-dev \
+            libjsoncpp-dev \
+            libsqlite3-dev \
+            libvulkan-dev \
+            glslc
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch packages & generate localizations
+        run: |
+          flutter pub get
+          flutter gen-l10n
+
+      - name: Build Linux Flutter release bundle
+        run: flutter build linux --release
+
+      - name: Build native AI engines (whisper.cpp + llama.cpp + sherpa-onnx)
+        if: env.ENABLE_AI_ENGINES == 'true'
+        run: |
+          ARGS=(--skip-tests --vulkan)
+          if [ "${ENABLE_CUDA}" = "true" ] && command -v nvcc >/dev/null 2>&1; then
+            ARGS+=(--cuda)
+          fi
+          ./scripts/build_native_ai.sh "${ARGS[@]}"
+          cp -av build/speechie_core_ai/lib*.so* build/linux/x64/release/bundle/lib/
+
+      - name: Package tar.gz archive
+        run: |
+          mkdir -p dist
+          tar -czf dist/speechie-linux-x64.tar.gz -C build/linux/x64/release/bundle .
+
+      - name: Package AppImage
+        run: |
+          set -euo pipefail
+          rm -rf AppDir
+          mkdir -p \
+            AppDir/usr/bin \
+            AppDir/usr/share/applications \
+            AppDir/usr/share/metainfo \
+            AppDir/usr/share/icons/hicolor/512x512/apps
+
+          cp -a build/linux/x64/release/bundle/. AppDir/usr/bin/
+          cp packaging/linux/speechie.desktop AppDir/speechie.desktop
+          cp packaging/linux/speechie.desktop AppDir/usr/share/applications/org.speechie.speechie.desktop
+          cp packaging/linux/org.speechie.speechie.metainfo.xml AppDir/usr/share/metainfo/org.speechie.speechie.metainfo.xml
+          cp macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_512.png AppDir/speechie.png
+          cp macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_512.png AppDir/usr/share/icons/hicolor/512x512/apps/speechie.png
+
+          cat <<'EOF' > AppDir/AppRun
+          #!/usr/bin/env bash
+          set -euo pipefail
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          export LD_LIBRARY_PATH="${HERE}/usr/bin/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          exec "${HERE}/usr/bin/speechie" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          curl -fL --retry 3 \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+            -o "${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
+          chmod +x "${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
+
+          ARCH=x86_64 "${RUNNER_TEMP}/appimagetool-x86_64.AppImage" \
+            --appimage-extract-and-run \
+            AppDir \
+            dist/speechie-linux-x64.AppImage
+
+      - name: Generate SHA-256 checksums
+        working-directory: dist
+        run: |
+          for file in speechie-linux-x64.tar.gz speechie-linux-x64.AppImage; do
+            sha256sum "${file}" > "${file}.sha256"
+          done
+          cat *.sha256
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x64 ZIP)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Set up Vulkan SDK (for GPU-accelerated AI engines)
+        if: env.ENABLE_AI_ENGINES == 'true'
+        uses: humbletim/setup-vulkan-sdk@v1.2.0
+        with:
+          vulkan-version: latest
+          vulkan-components: 'Vulkan-Headers,Vulkan-Loader,shaderc'
+          vulkan-use-cache: true
+
+      - name: Fetch packages & generate localizations
+        run: |
+          flutter pub get
+          flutter gen-l10n
+
+      - name: Build Windows Flutter release
+        run: flutter build windows --release
+
+      - name: Build native AI engines (Vulkan / optional CUDA)
+        if: env.ENABLE_AI_ENGINES == 'true'
+        shell: pwsh
+        run: |
+          $cmakeArgs = @(
+            "-S", "native/speechie_core",
+            "-B", "build/speechie_core_ai",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DSPEECHIE_BUILD_TESTS=OFF",
+            "-DSPEECHIE_ENABLE_WHISPER=ON",
+            "-DSPEECHIE_ENABLE_LLAMA=ON",
+            "-DSPEECHIE_ENABLE_VULKAN=ON"
+          )
+          if ($env:ENABLE_CUDA -eq "true") {
+            $cmakeArgs += "-DSPEECHIE_ENABLE_CUDA=ON"
+          } else {
+            $cmakeArgs += "-DSPEECHIE_ENABLE_CUDA=OFF"
+          }
+          cmake @cmakeArgs
+          cmake --build build/speechie_core_ai --config Release --parallel
+
+          $bundleDir = "build/windows/x64/runner/Release"
+          Get-ChildItem -Path "build/speechie_core_ai" -Filter "*.dll" | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination $bundleDir -Force
+          }
+
+      - name: Package Windows ZIP archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath "dist/speechie-windows-x64.zip" -Force
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "dist/speechie-windows-x64.zip").Hash.ToLowerInvariant()
+          "$hash  speechie-windows-x64.zip" | Set-Content -Path "dist/speechie-windows-x64.zip.sha256" -Encoding ascii
+          Get-Content "dist/speechie-windows-x64.zip.sha256"
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (Universal DMG)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch packages & generate localizations
+        run: |
+          flutter pub get
+          flutter gen-l10n
+
+      - name: Build macOS Flutter release
+        run: flutter build macos --release
+
+      - name: Build native speechie_core with Metal
+        run: |
+          set -euo pipefail
+          CMAKE_ARGS=(
+            -S native/speechie_core
+            -B build/speechie_core_macos
+            -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+            -DSPEECHIE_BUILD_TESTS=OFF
+            -DSPEECHIE_ENABLE_METAL=ON
+          )
+
+          if [ "${ENABLE_AI_ENGINES}" = "true" ]; then
+            SHERPA_VERSION="v2.0.4"
+            SHERPA_DIR="${PWD}/build/third_party/sherpa-onnx"
+            mkdir -p "${SHERPA_DIR}"
+            curl -fL --retry 3 \
+              "https://github.com/k2-fsa/sherpa-onnx/releases/download/${SHERPA_VERSION}/sherpa-onnx-${SHERPA_VERSION}-osx-universal2-shared-no-tts.tar.bz2" \
+              | tar -xjf - --strip-components=1 -C "${SHERPA_DIR}"
+
+            CMAKE_ARGS+=(
+              -DSPEECHIE_ENABLE_WHISPER=ON
+              -DSPEECHIE_ENABLE_LLAMA=ON
+              -DSPEECHIE_ENABLE_SHERPA=ON
+              "-DSPEECHIE_SHERPA_DIR=${SHERPA_DIR}"
+            )
+          fi
+
+          cmake "${CMAKE_ARGS[@]}"
+          cmake --build build/speechie_core_macos --config Release --parallel
+
+          APP_BUNDLE="build/macos/Build/Products/Release/speechie.app"
+          mkdir -p "${APP_BUNDLE}/Contents/Frameworks"
+          cp -a build/speechie_core_macos/lib*.dylib "${APP_BUNDLE}/Contents/Frameworks/"
+          codesign --force --deep --sign - "${APP_BUNDLE}"
+
+      - name: Package macOS DMG
+        run: |
+          set -euo pipefail
+          mkdir -p dist dmg_stage
+          cp -R build/macos/Build/Products/Release/speechie.app dmg_stage/Speechie.app
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create \
+            -volname "Speechie" \
+            -srcfolder dmg_stage \
+            -ov \
+            -format UDZO \
+            dist/speechie-macos-universal.dmg
+
+      - name: Generate SHA-256 checksum
+        working-directory: dist
+        run: |
+          shasum -a 256 speechie-macos-universal.dmg > speechie-macos-universal.dmg.sha256
+          cat speechie-macos-universal.dmg.sha256
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - build-android
+      - build-linux
+      - build-windows
+      - build-macos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Merge and verify SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          LC_ALL=C sort -k2 *.sha256 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Upload unified checksum manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: release-assets/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.apk
+            release-assets/*.aab
+            release-assets/*.tar.gz
+            release-assets/*.AppImage
+            release-assets/*.zip
+            release-assets/*.dmg
+            release-assets/*.sha256
+            release-assets/SHA256SUMS.txt

@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.speechie.speechie</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <name>Speechie</name>
+  <summary>Private, offline speech-to-text, speaker diarization, and AI summarization</summary>
+  <summary xml:lang="nl">Privé, offline spraak-naar-tekst, sprekerherkenning en AI-samenvattingen</summary>
+
+  <description>
+    <p>
+      Speechie transcribes speech into text, identifies speakers, and creates structured AI summaries
+      entirely on your own device. There is no cloud processing, no account requirement, no telemetry,
+      and no tracking: your voice recordings and transcripts never leave your computer.
+    </p>
+    <p xml:lang="nl">
+      Speechie zet spraak om naar tekst, herkent sprekers en maakt overzichtelijke AI-samenvattingen,
+      volledig lokaal op je eigen apparaat. Geen cloudverwerking, geen account, geen telemetrie en
+      geen tracking: je stemopnames en teksten verlaten je computer nooit.
+    </p>
+    <ul>
+      <li>100% local and private inference powered by whisper.cpp, sherpa-onnx, and llama.cpp with GPU acceleration and CPU fallback</li>
+      <li>Zero tracking, zero analytics, zero cloud accounts — works fully offline and air-gapped</li>
+      <li>7+ built-in summary styles (Brief, Key Points, Action Items, Meeting Minutes, Plain Language, Detailed, and Custom Prompts)</li>
+      <li>Optional speaker diarization with clickable timestamps and synchronized speaker renaming</li>
+      <li>Export to Clipboard, Markdown (.md), Plain Text (.txt), PDF (.pdf), Word (.docx), and Subtitles (.srt, .vtt)</li>
+    </ul>
+    <ul xml:lang="nl">
+      <li>100% lokale en privé verwerking met whisper.cpp, sherpa-onnx en llama.cpp met GPU-versnelling en CPU-fallback</li>
+      <li>Geen tracking, geen analytics, geen cloudaccount — werkt volledig offline en air-gapped</li>
+      <li>7+ ingebouwde samenvattingsstijlen (Kort, Kernpunten, Actiepunten, Notulen, Eenvoudige taal, Uitgebreid en Eigen opdracht)</li>
+      <li>Optionele sprekerherkenning met klikbare timestamps en gesynchroniseerde sprekernamen</li>
+      <li>Export naar klembord, Markdown (.md), platte tekst (.txt), PDF (.pdf), Word (.docx) en ondertiteling (.srt, .vtt)</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">org.speechie.speechie.desktop</launchable>
+
+  <developer id="org.speechie">
+    <name>Speechie Contributors</name>
+  </developer>
+
+  <url type="homepage">https://github.com/iburgerogt013/speechie</url>
+  <url type="bugtracker">https://github.com/iburgerogt013/speechie/issues</url>
+  <url type="vcs-browser">https://github.com/iburgerogt013/speechie</url>
+
+  <provides>
+    <binary>speechie</binary>
+  </provides>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Office</category>
+    <category>Utility</category>
+  </categories>
+
+  <keywords>
+    <keyword>speech-to-text</keyword>
+    <keyword>transcription</keyword>
+    <keyword>whisper</keyword>
+    <keyword>diarization</keyword>
+    <keyword>summarizer</keyword>
+    <keyword>offline</keyword>
+    <keyword>privacy</keyword>
+  </keywords>
+  <keywords xml:lang="nl">
+    <keyword>spraak-naar-tekst</keyword>
+    <keyword>transcriptie</keyword>
+    <keyword>sprekerherkenning</keyword>
+    <keyword>samenvatting</keyword>
+    <keyword>notulen</keyword>
+    <keyword>offline</keyword>
+    <keyword>privacy</keyword>
+  </keywords>
+
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </recommends>
+
+  <!-- Empty OARS 1.1 rating explicitly declares zero tracking, zero ads, and no online data collection -->
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="1.0.0" date="2026-12-10">
+      <description>
+        <p>Initial public release of Speechie with offline transcription, speaker diarization, and local AI summarization.</p>
+        <p xml:lang="nl">Eerste publieke uitgave van Speechie met offline transcriptie, sprekerherkenning en lokale AI-samenvattingen.</p>
+      </description>
+    </release>
+  </releases>
+</component>

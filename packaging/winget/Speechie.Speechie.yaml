@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+# Winget singleton manifest template for Speechie.
+# Replace PackageVersion, InstallerUrl, ReleaseNotesUrl, and InstallerSha256 from SHA256SUMS.txt on release.
+
+PackageIdentifier: Speechie.Speechie
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: Speechie Contributors
+PublisherUrl: https://github.com/iburgerogt013/speechie
+PublisherSupportUrl: https://github.com/iburgerogt013/speechie/issues
+PackageName: Speechie
+PackageUrl: https://github.com/iburgerogt013/speechie
+License: MIT
+LicenseUrl: https://github.com/iburgerogt013/speechie/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Speechie Contributors
+ShortDescription: Local-first, privacy-focused speech-to-text, speaker diarization, and AI summarizer.
+Description: >-
+  Speechie converts speech into text, identifies speakers, and generates
+  structured AI summaries completely offline on your computer using whisper.cpp,
+  sherpa-onnx, and llama.cpp. No cloud, no account, and zero tracking.
+Moniker: speechie
+Tags:
+  - speech-to-text
+  - transcription
+  - whisper
+  - llama
+  - diarization
+  - summarizer
+  - offline
+  - privacy
+  - audio
+ReleaseNotesUrl: https://github.com/iburgerogt013/speechie/releases/tag/v1.0.0
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: speechie.exe
+        PortableCommandAlias: speechie
+    InstallerUrl: https://github.com/iburgerogt013/speechie/releases/download/v1.0.0/speechie-windows-x64.zip
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+ManifestType: singleton
+ManifestVersion: 1.6.0
