@@ -168,7 +168,7 @@ if(SPEECHIE_ENABLE_WHISPER)
 
     ExternalProject_Add(speechie_whisper_backend_ext
         SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/backends/whisper"
-        BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/backends/whisper_build"
+        BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/b/w"
         CMAKE_GENERATOR "${CMAKE_GENERATOR}"
         LIST_SEPARATOR |
         CMAKE_ARGS ${_whisper_cmake_args}
@@ -212,7 +212,7 @@ if(SPEECHIE_ENABLE_LLAMA)
 
     ExternalProject_Add(speechie_llama_backend_ext
         SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/backends/llama"
-        BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/backends/llama_build"
+        BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/b/l"
         CMAKE_GENERATOR "${CMAKE_GENERATOR}"
         LIST_SEPARATOR |
         CMAKE_ARGS ${_llama_cmake_args}

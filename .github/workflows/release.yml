@@ -312,8 +312,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          git config --global core.longpaths true
+
           $sherpaVersion = "v2.0.4"
-          $sherpaDir = Join-Path $PWD "build/third_party/sherpa-onnx"
+          $sherpaDir = "C:\sherpa"
           $sherpaArchive = Join-Path $env:RUNNER_TEMP "sherpa-onnx-win.tar.bz2"
           New-Item -ItemType Directory -Force -Path $sherpaDir | Out-Null
 
@@ -324,16 +326,17 @@ jobs:
 
           $vkCmakeDir = $env:VULKAN_SDK -replace '\\', '/'
           if (-not (Get-ChildItem -Path $env:VULKAN_SDK -Recurse -Filter "SPIRV-HeadersConfig.cmake" -ErrorAction SilentlyContinue)) {
-            $spirvSrc = Join-Path $env:RUNNER_TEMP "SPIRV-Headers"
+            $spirvSrc = "C:\spv"
             git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git $spirvSrc
-            cmake -S $spirvSrc -B "$spirvSrc/build" -DCMAKE_INSTALL_PREFIX="$vkCmakeDir"
-            cmake --install "$spirvSrc/build"
+            cmake -S $spirvSrc -B "$spirvSrc/b" -DCMAKE_INSTALL_PREFIX="$vkCmakeDir"
+            cmake --install "$spirvSrc/b"
           }
 
+          $aiBuildDir = "C:/s"
           $sherpaCmakeDir = $sherpaDir -replace '\\', '/'
           $cmakeArgs = @(
             "-S", "native/speechie_core",
-            "-B", "build/speechie_core_ai",
+            "-B", $aiBuildDir,
             "-DCMAKE_BUILD_TYPE=Release",
             "-DCMAKE_PREFIX_PATH=$vkCmakeDir",
             "-DSPEECHIE_BUILD_TESTS=OFF",
@@ -349,15 +352,22 @@ jobs:
             $cmakeArgs += "-DSPEECHIE_ENABLE_CUDA=OFF"
           }
           cmake @cmakeArgs
-          cmake --build build/speechie_core_ai --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed ($LASTEXITCODE)" }
+          cmake --build $aiBuildDir --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed ($LASTEXITCODE)" }
 
           $bundleDir = "build/windows/x64/runner/Release"
-          $dlls = Get-ChildItem -Path "build/speechie_core_ai" -Filter "*.dll" -File
+          $dlls = Get-ChildItem -Path $aiBuildDir -Filter "*.dll" -File
           if (-not $dlls) {
-            $dlls = Get-ChildItem -Path "build/speechie_core_ai/Release" -Filter "*.dll" -File -ErrorAction SilentlyContinue
+            $dlls = Get-ChildItem -Path "$aiBuildDir/Release" -Filter "*.dll" -File -ErrorAction SilentlyContinue
           }
           foreach ($dll in $dlls) {
             Copy-Item -Path $dll.FullName -Destination $bundleDir -Force
+          }
+          foreach ($req in @("speechie_core.dll", "speechie_whisper_backend.dll", "speechie_llama_backend.dll", "sherpa-onnx-c-api.dll")) {
+            if (-not (Test-Path (Join-Path $bundleDir $req))) {
+              throw "Missing required native AI DLL in Windows bundle: $req"
+            }
           }
           Get-ChildItem -Path $bundleDir -Filter "*.dll" | Select-Object Name, Length
 
