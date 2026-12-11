@@ -121,6 +121,13 @@ function(speechie_collect_backend_cmake_args OUT_VAR)
     if(ANDROID_STL)
         list(APPEND _args "-DANDROID_STL=${ANDROID_STL}")
     endif()
+    if(ANDROID_NDK)
+        list(APPEND _args "-DANDROID_NDK=${ANDROID_NDK}")
+    endif()
+    if(CMAKE_PREFIX_PATH)
+        string(REPLACE ";" "|" _prefix_paths "${CMAKE_PREFIX_PATH}")
+        list(APPEND _args "-DCMAKE_PREFIX_PATH=${_prefix_paths}")
+    endif()
     if(CMAKE_OSX_ARCHITECTURES)
         # Use '|' so ExternalProject_Add(LIST_SEPARATOR |) preserves multi-arch "arm64;x86_64".
         string(REPLACE ";" "|" _osx_arches "${CMAKE_OSX_ARCHITECTURES}")
@@ -244,6 +251,7 @@ if(SPEECHIE_ENABLE_SHERPA)
         NAMES sherpa-onnx-c-api
         PATHS "${_sherpa_lib_dir}"
         NO_DEFAULT_PATH
+        NO_CMAKE_FIND_ROOT_PATH
         REQUIRED
     )
     target_link_libraries(speechie_core PRIVATE "${SHERPA_ONNX_C_API_LIB}")

@@ -170,7 +170,9 @@ jobs:
             libjsoncpp-dev \
             libsqlite3-dev \
             libvulkan-dev \
-            glslc
+            glslc \
+            glslang-tools \
+            spirv-headers
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -264,13 +266,27 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Set up Vulkan SDK (for GPU-accelerated AI engines)
+      - name: Install LunarG Vulkan SDK (prebuilt, for GPU-accelerated AI engines)
         if: env.ENABLE_AI_ENGINES == 'true'
-        uses: humbletim/setup-vulkan-sdk@v1.2.0
-        with:
-          vulkan-version: latest
-          vulkan-components: 'Vulkan-Headers,Vulkan-Loader,shaderc'
-          vulkan-use-cache: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vkVersion = (Invoke-RestMethod "https://vulkan.lunarg.com/sdk/latest/windows.txt").Trim()
+          $vkRoot = "C:\VulkanSDK\$vkVersion"
+          $vkInstaller = Join-Path $env:RUNNER_TEMP "vulkansdk-windows-X64-$vkVersion.exe"
+          curl.exe -fL --retry 3 `
+            "https://sdk.lunarg.com/sdk/download/$vkVersion/windows/vulkansdk-windows-X64-$vkVersion.exe" `
+            -o $vkInstaller
+          $proc = Start-Process -FilePath $vkInstaller `
+            -ArgumentList "--root", $vkRoot, "--accept-licenses", "--default-answer", "--confirm-command", "install" `
+            -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) {
+            throw "Vulkan SDK installer exited with code $($proc.ExitCode)"
+          }
+          "VULKAN_SDK=$vkRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CMAKE_PREFIX_PATH=$vkRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$vkRoot\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          Write-Host "Installed LunarG Vulkan SDK $vkVersion at $vkRoot"
 
       - name: Fetch packages & generate localizations
         run: |
@@ -295,11 +311,20 @@ jobs:
             -o $sherpaArchive
           tar.exe -xjf $sherpaArchive --strip-components=1 -C $sherpaDir
 
+          $vkCmakeDir = $env:VULKAN_SDK -replace '\\', '/'
+          if (-not (Get-ChildItem -Path $env:VULKAN_SDK -Recurse -Filter "SPIRV-HeadersConfig.cmake" -ErrorAction SilentlyContinue)) {
+            $spirvSrc = Join-Path $env:RUNNER_TEMP "SPIRV-Headers"
+            git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git $spirvSrc
+            cmake -S $spirvSrc -B "$spirvSrc/build" -DCMAKE_INSTALL_PREFIX="$vkCmakeDir"
+            cmake --install "$spirvSrc/build"
+          }
+
           $sherpaCmakeDir = $sherpaDir -replace '\\', '/'
           $cmakeArgs = @(
             "-S", "native/speechie_core",
             "-B", "build/speechie_core_ai",
             "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_PREFIX_PATH=$vkCmakeDir",
             "-DSPEECHIE_BUILD_TESTS=OFF",
             "-DSPEECHIE_ENABLE_WHISPER=ON",
             "-DSPEECHIE_ENABLE_LLAMA=ON",
