@@ -10,6 +10,10 @@ set(BINARY_NAME "speechie")
 # versions of CMake.
 cmake_policy(VERSION 3.14...3.25)
 
+# Allow Flutter plugins (e.g. local_auth_windows) that still reference
+# <experimental/coroutine> to build cleanly on newer MSVC toolchains.
+add_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+
 # Define build configuration option.
 get_property(IS_MULTICONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 if(IS_MULTICONFIG)
