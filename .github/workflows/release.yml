@@ -48,10 +48,27 @@ jobs:
           flutter pub get
           flutter gen-l10n
 
+      - name: Prepare sherpa-onnx Android libraries & C API header
+        if: env.ENABLE_AI_ENGINES == 'true'
+        run: |
+          set -euo pipefail
+          SHERPA_VERSION="v2.0.4"
+          SHERPA_DIR="${PWD}/build/third_party/sherpa-onnx-android"
+          mkdir -p "${SHERPA_DIR}/include/sherpa-onnx/c-api"
+          curl -fL --retry 3 \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/${SHERPA_VERSION}/sherpa-onnx-${SHERPA_VERSION}-android.tar.bz2" \
+            | tar -xjf - -C "${SHERPA_DIR}"
+          curl -fL --retry 3 \
+            "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/${SHERPA_VERSION}/sherpa-onnx/c-api/c-api.h" \
+            -o "${SHERPA_DIR}/include/sherpa-onnx/c-api/c-api.h"
+          ls -la "${SHERPA_DIR}/jniLibs/arm64-v8a"
+
       - name: Build Android split APKs and App Bundle
         env:
           SPEECHIE_ENABLE_WHISPER: ${{ env.ENABLE_AI_ENGINES == 'true' && 'ON' || 'OFF' }}
           SPEECHIE_ENABLE_LLAMA: ${{ env.ENABLE_AI_ENGINES == 'true' && 'ON' || 'OFF' }}
+          SPEECHIE_ENABLE_SHERPA: ${{ env.ENABLE_AI_ENGINES == 'true' && 'ON' || 'OFF' }}
+          SPEECHIE_SHERPA_DIR: ${{ github.workspace }}/build/third_party/sherpa-onnx-android
         run: |
           flutter build apk --release --split-per-abi
           flutter build appbundle --release
@@ -263,10 +280,22 @@ jobs:
       - name: Build Windows Flutter release
         run: flutter build windows --release
 
-      - name: Build native AI engines (Vulkan / optional CUDA)
+      - name: Build native AI engines (whisper.cpp + llama.cpp + sherpa-onnx + Vulkan / optional CUDA)
         if: env.ENABLE_AI_ENGINES == 'true'
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $sherpaVersion = "v2.0.4"
+          $sherpaDir = Join-Path $PWD "build/third_party/sherpa-onnx"
+          $sherpaArchive = Join-Path $env:RUNNER_TEMP "sherpa-onnx-win.tar.bz2"
+          New-Item -ItemType Directory -Force -Path $sherpaDir | Out-Null
+
+          curl.exe -fL --retry 3 `
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/$sherpaVersion/sherpa-onnx-$sherpaVersion-win-x64-shared-MD-Release-no-tts.tar.bz2" `
+            -o $sherpaArchive
+          tar.exe -xjf $sherpaArchive --strip-components=1 -C $sherpaDir
+
+          $sherpaCmakeDir = $sherpaDir -replace '\\', '/'
           $cmakeArgs = @(
             "-S", "native/speechie_core",
             "-B", "build/speechie_core_ai",
@@ -274,6 +303,8 @@ jobs:
             "-DSPEECHIE_BUILD_TESTS=OFF",
             "-DSPEECHIE_ENABLE_WHISPER=ON",
             "-DSPEECHIE_ENABLE_LLAMA=ON",
+            "-DSPEECHIE_ENABLE_SHERPA=ON",
+            "-DSPEECHIE_SHERPA_DIR=$sherpaCmakeDir",
             "-DSPEECHIE_ENABLE_VULKAN=ON"
           )
           if ($env:ENABLE_CUDA -eq "true") {
@@ -285,9 +316,14 @@ jobs:
           cmake --build build/speechie_core_ai --config Release --parallel
 
           $bundleDir = "build/windows/x64/runner/Release"
-          Get-ChildItem -Path "build/speechie_core_ai" -Filter "*.dll" | ForEach-Object {
-            Copy-Item -Path $_.FullName -Destination $bundleDir -Force
+          $dlls = Get-ChildItem -Path "build/speechie_core_ai" -Filter "*.dll" -File
+          if (-not $dlls) {
+            $dlls = Get-ChildItem -Path "build/speechie_core_ai/Release" -Filter "*.dll" -File -ErrorAction SilentlyContinue
           }
+          foreach ($dll in $dlls) {
+            Copy-Item -Path $dll.FullName -Destination $bundleDir -Force
+          }
+          Get-ChildItem -Path $bundleDir -Filter "*.dll" | Select-Object Name, Length
 
       - name: Package Windows ZIP archive
         shell: pwsh

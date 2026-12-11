@@ -53,19 +53,28 @@ elseif(UNIX AND NOT WIN32)
     )
 endif()
 
-# Place speechie_core in the root binary directory across single- and multi-config generators.
+# On Android Gradle builds, CMAKE_LIBRARY_OUTPUT_DIRECTORY points to the ABI's
+# obj/<abi> staging directory that gets packaged into the APK/AAB. Respect it
+# when defined so speechie_core and all isolated backends are bundled cleanly.
+if(DEFINED CMAKE_LIBRARY_OUTPUT_DIRECTORY AND NOT "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}" STREQUAL "")
+    set(SPEECHIE_OUT_DIR "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}")
+else()
+    set(SPEECHIE_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
+
+# Place speechie_core in SPEECHIE_OUT_DIR across single- and multi-config generators.
 set_target_properties(speechie_core PROPERTIES
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-    LIBRARY_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}"
-    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}"
-    LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_CURRENT_BINARY_DIR}"
-    LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_CURRENT_BINARY_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_CURRENT_BINARY_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_CURRENT_BINARY_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY "${SPEECHIE_OUT_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${SPEECHIE_OUT_DIR}"
+    ARCHIVE_OUTPUT_DIRECTORY "${SPEECHIE_OUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_DEBUG "${SPEECHIE_OUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${SPEECHIE_OUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${SPEECHIE_OUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${SPEECHIE_OUT_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${SPEECHIE_OUT_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${SPEECHIE_OUT_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${SPEECHIE_OUT_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${SPEECHIE_OUT_DIR}"
 )
 
 if(SPEECHIE_ENABLE_METAL)
@@ -86,7 +95,7 @@ function(speechie_collect_backend_cmake_args OUT_VAR)
         "-DSPEECHIE_ENABLE_METAL=${SPEECHIE_ENABLE_METAL}"
         "-DSPEECHIE_ENABLE_VULKAN=${SPEECHIE_ENABLE_VULKAN}"
         "-DSPEECHIE_ENABLE_CUDA=${SPEECHIE_ENABLE_CUDA}"
-        "-DSPEECHIE_BACKEND_OUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DSPEECHIE_BACKEND_OUTPUT_DIR=${SPEECHIE_OUT_DIR}"
     )
     if(CMAKE_BUILD_TYPE)
         list(APPEND _args "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}")
@@ -113,7 +122,9 @@ function(speechie_collect_backend_cmake_args OUT_VAR)
         list(APPEND _args "-DANDROID_STL=${ANDROID_STL}")
     endif()
     if(CMAKE_OSX_ARCHITECTURES)
-        list(APPEND _args "-DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}")
+        # Use '|' so ExternalProject_Add(LIST_SEPARATOR |) preserves multi-arch "arm64;x86_64".
+        string(REPLACE ";" "|" _osx_arches "${CMAKE_OSX_ARCHITECTURES}")
+        list(APPEND _args "-DCMAKE_OSX_ARCHITECTURES=${_osx_arches}")
     endif()
     if(CMAKE_OSX_DEPLOYMENT_TARGET)
         list(APPEND _args "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
@@ -138,12 +149,12 @@ if(SPEECHIE_ENABLE_WHISPER)
     )
 
     set(_whisper_so
-        "${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}speechie_whisper_backend${CMAKE_SHARED_LIBRARY_SUFFIX}"
+        "${SPEECHIE_OUT_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}speechie_whisper_backend${CMAKE_SHARED_LIBRARY_SUFFIX}"
     )
     set(_whisper_byproducts "${_whisper_so}")
     if(WIN32)
         set(_whisper_implib
-            "${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_IMPORT_LIBRARY_PREFIX}speechie_whisper_backend${CMAKE_IMPORT_LIBRARY_SUFFIX}"
+            "${SPEECHIE_OUT_DIR}/${CMAKE_IMPORT_LIBRARY_PREFIX}speechie_whisper_backend${CMAKE_IMPORT_LIBRARY_SUFFIX}"
         )
         list(APPEND _whisper_byproducts "${_whisper_implib}")
     endif()
@@ -152,6 +163,7 @@ if(SPEECHIE_ENABLE_WHISPER)
         SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/backends/whisper"
         BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/backends/whisper_build"
         CMAKE_GENERATOR "${CMAKE_GENERATOR}"
+        LIST_SEPARATOR |
         CMAKE_ARGS ${_whisper_cmake_args}
         BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel ${_speechie_ncpu}
         INSTALL_COMMAND ""
@@ -181,12 +193,12 @@ if(SPEECHIE_ENABLE_LLAMA)
     )
 
     set(_llama_so
-        "${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}speechie_llama_backend${CMAKE_SHARED_LIBRARY_SUFFIX}"
+        "${SPEECHIE_OUT_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}speechie_llama_backend${CMAKE_SHARED_LIBRARY_SUFFIX}"
     )
     set(_llama_byproducts "${_llama_so}")
     if(WIN32)
         set(_llama_implib
-            "${CMAKE_CURRENT_BINARY_DIR}/${CMAKE_IMPORT_LIBRARY_PREFIX}speechie_llama_backend${CMAKE_IMPORT_LIBRARY_SUFFIX}"
+            "${SPEECHIE_OUT_DIR}/${CMAKE_IMPORT_LIBRARY_PREFIX}speechie_llama_backend${CMAKE_IMPORT_LIBRARY_SUFFIX}"
         )
         list(APPEND _llama_byproducts "${_llama_implib}")
     endif()
@@ -195,6 +207,7 @@ if(SPEECHIE_ENABLE_LLAMA)
         SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/backends/llama"
         BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/backends/llama_build"
         CMAKE_GENERATOR "${CMAKE_GENERATOR}"
+        LIST_SEPARATOR |
         CMAKE_ARGS ${_llama_cmake_args}
         BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel ${_speechie_ncpu}
         INSTALL_COMMAND ""
@@ -220,10 +233,16 @@ if(SPEECHIE_ENABLE_SHERPA)
     if(NOT SPEECHIE_SHERPA_DIR)
         message(FATAL_ERROR "SPEECHIE_SHERPA_DIR must point to a sherpa-onnx install prefix containing include/ and lib/")
     endif()
+    if(ANDROID_ABI AND EXISTS "${SPEECHIE_SHERPA_DIR}/jniLibs/${ANDROID_ABI}")
+        set(_sherpa_lib_dir "${SPEECHIE_SHERPA_DIR}/jniLibs/${ANDROID_ABI}")
+    else()
+        set(_sherpa_lib_dir "${SPEECHIE_SHERPA_DIR}/lib")
+    endif()
+
     target_include_directories(speechie_core PRIVATE "${SPEECHIE_SHERPA_DIR}/include")
     find_library(SHERPA_ONNX_C_API_LIB
         NAMES sherpa-onnx-c-api
-        PATHS "${SPEECHIE_SHERPA_DIR}/lib"
+        PATHS "${_sherpa_lib_dir}"
         NO_DEFAULT_PATH
         REQUIRED
     )
@@ -231,17 +250,19 @@ if(SPEECHIE_ENABLE_SHERPA)
     target_compile_definitions(speechie_core PRIVATE SPEECHIE_HAS_SHERPA)
 
     if(UNIX AND NOT APPLE AND NOT WIN32)
-        target_link_options(speechie_core PRIVATE "-Wl,-rpath-link,${SPEECHIE_SHERPA_DIR}/lib")
+        target_link_options(speechie_core PRIVATE "-Wl,-rpath-link,${_sherpa_lib_dir}")
     endif()
 
     # Copy sherpa-onnx + onnxruntime shared libraries next to libspeechie_core so
-    # $ORIGIN / @loader_path RPATH resolves them automatically without LD_LIBRARY_PATH.
+    # $ORIGIN / @loader_path / Android APK packaging resolves them automatically.
     file(GLOB _sherpa_runtime_libs
-        "${SPEECHIE_SHERPA_DIR}/lib/*sherpa-onnx-c-api*"
-        "${SPEECHIE_SHERPA_DIR}/lib/*onnxruntime*"
+        "${_sherpa_lib_dir}/*sherpa-onnx-c-api*"
+        "${_sherpa_lib_dir}/*onnxruntime*"
+        "${SPEECHIE_SHERPA_DIR}/bin/*sherpa-onnx-c-api*"
+        "${SPEECHIE_SHERPA_DIR}/bin/*onnxruntime*"
     )
     foreach(_rt_lib ${_sherpa_runtime_libs})
-        if(NOT IS_DIRECTORY "${_rt_lib}")
+        if(NOT IS_DIRECTORY "${_rt_lib}" AND NOT "${_rt_lib}" MATCHES "\\.lib$")
             add_custom_command(TARGET speechie_core POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${_rt_lib}"

@@ -574,6 +574,7 @@ class SpeechieCoreBridge {
     }
     if (Platform.isMacOS) {
       return [
+        '${File(Platform.resolvedExecutable).parent.parent.path}/Frameworks/libspeechie_core.dylib',
         'libspeechie_core.dylib',
         '${Directory.current.path}/build/speechie_core_ai/libspeechie_core.dylib',
         '${Directory.current.path}/build/speechie_core/libspeechie_core.dylib',
@@ -581,6 +582,7 @@ class SpeechieCoreBridge {
     }
     if (Platform.isWindows) {
       return [
+        '${File(Platform.resolvedExecutable).parent.path}\\speechie_core.dll',
         'speechie_core.dll',
         '${Directory.current.path}\\build\\speechie_core_ai\\speechie_core.dll',
         '${Directory.current.path}\\build\\speechie_core\\speechie_core.dll',

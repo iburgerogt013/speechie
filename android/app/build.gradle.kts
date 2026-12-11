@@ -30,7 +30,20 @@ android {
 
         externalNativeBuild {
             cmake {
-                arguments("-DSPEECHIE_BUILD_TESTS=OFF")
+                val cmakeArgs = mutableListOf("-DSPEECHIE_BUILD_TESTS=OFF")
+                System.getenv("SPEECHIE_ENABLE_WHISPER")?.takeIf { it.isNotBlank() }?.let {
+                    cmakeArgs.add("-DSPEECHIE_ENABLE_WHISPER=$it")
+                }
+                System.getenv("SPEECHIE_ENABLE_LLAMA")?.takeIf { it.isNotBlank() }?.let {
+                    cmakeArgs.add("-DSPEECHIE_ENABLE_LLAMA=$it")
+                }
+                System.getenv("SPEECHIE_ENABLE_SHERPA")?.takeIf { it.isNotBlank() }?.let {
+                    cmakeArgs.add("-DSPEECHIE_ENABLE_SHERPA=$it")
+                }
+                System.getenv("SPEECHIE_SHERPA_DIR")?.takeIf { it.isNotBlank() }?.let {
+                    cmakeArgs.add("-DSPEECHIE_SHERPA_DIR=$it")
+                }
+                arguments(*cmakeArgs.toTypedArray())
             }
         }
     }
