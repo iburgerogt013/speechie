@@ -13,40 +13,162 @@ import 'features/shell/adaptive_shell.dart';
 import 'l10n/app_localizations.dart';
 import 'services/storage/audio_retention_service.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Render frame 1 immediately so Android/desktop never hang on the OS launch
+  // splash screen while local storage initializes (and surface any startup
+  // error cleanly with a retry option).
+  runApp(const SpeechieBootstrapApp());
+}
 
-  final prefs = await SharedPreferences.getInstance();
-  final database = await SpeechieDatabase.open();
-  final lockService = AppLockService();
-  final repo = RecordingRepository(database);
+class _BootstrapBundle {
+  const _BootstrapBundle({
+    required this.prefs,
+    required this.database,
+    required this.lockService,
+    required this.repo,
+  });
 
-  if (prefs.getBool('encryption_enabled') ?? false) {
-    final dek = await lockService.getOrCreateDataKey();
-    repo.configureEncryption(key: dek);
+  final SharedPreferences prefs;
+  final SpeechieDatabase database;
+  final AppLockService lockService;
+  final RecordingRepository repo;
+}
+
+class SpeechieBootstrapApp extends StatefulWidget {
+  const SpeechieBootstrapApp({super.key});
+
+  @override
+  State<SpeechieBootstrapApp> createState() => _SpeechieBootstrapAppState();
+}
+
+class _SpeechieBootstrapAppState extends State<SpeechieBootstrapApp> {
+  _BootstrapBundle? _bundle;
+  Object? _startupError;
+
+  @override
+  void initState() {
+    super.initState();
+    _initialize();
   }
 
-  final retentionPolicy = AudioRetentionPolicy.fromName(
-    prefs.getString('audio_retention_policy'),
-  );
-  if (retentionPolicy != AudioRetentionPolicy.keepForever) {
-    await AudioRetentionService.pruneExpiredAudio(
-      repo: repo,
-      policy: retentionPolicy,
+  Future<void> _initialize() async {
+    setState(() {
+      _startupError = null;
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final database = await SpeechieDatabase.open();
+      final lockService = AppLockService();
+      final repo = RecordingRepository(database);
+
+      if (prefs.getBool('encryption_enabled') ?? false) {
+        try {
+          final dek = await lockService.getOrCreateDataKey();
+          repo.configureEncryption(key: dek);
+        } catch (_) {
+          // Keep app usable even if OS keystore is temporarily unavailable.
+        }
+      }
+
+      final retentionPolicy = AudioRetentionPolicy.fromName(
+        prefs.getString('audio_retention_policy'),
+      );
+      if (retentionPolicy != AudioRetentionPolicy.keepForever) {
+        try {
+          await AudioRetentionService.pruneExpiredAudio(
+            repo: repo,
+            policy: retentionPolicy,
+          );
+        } catch (_) {
+          // Non-fatal background cleanup error.
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _bundle = _BootstrapBundle(
+          prefs: prefs,
+          database: database,
+          lockService: lockService,
+          repo: repo,
+        );
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _startupError = err;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bundle = _bundle;
+    if (bundle != null) {
+      return ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(bundle.prefs),
+          databaseProvider.overrideWithValue(bundle.database),
+          appLockServiceProvider.overrideWithValue(bundle.lockService),
+          recordingRepositoryProvider.overrideWithValue(bundle.repo),
+        ],
+        child: const SpeechieApp(),
+      );
+    }
+
+    return MaterialApp(
+      title: 'Speechie',
+      debugShowCheckedModeBanner: false,
+      theme: SpeechieTheme.light(),
+      darkTheme: SpeechieTheme.dark(),
+      home: Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: _startupError == null
+                ? const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircularProgressIndicator(),
+                      SizedBox(height: 16),
+                      Text('Speechie wordt gestart…'),
+                    ],
+                  )
+                : ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.error_outline, size: 42),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Kon lokale opslag niet starten',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        SelectableText(
+                          '$_startupError',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 18),
+                        FilledButton.icon(
+                          onPressed: _initialize,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Opnieuw proberen'),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+        ),
+      ),
     );
   }
-
-  runApp(
-    ProviderScope(
-      overrides: [
-        sharedPreferencesProvider.overrideWithValue(prefs),
-        databaseProvider.overrideWithValue(database),
-        appLockServiceProvider.overrideWithValue(lockService),
-        recordingRepositoryProvider.overrideWithValue(repo),
-      ],
-      child: const SpeechieApp(),
-    ),
-  );
 }
 
 class SpeechieApp extends ConsumerWidget {

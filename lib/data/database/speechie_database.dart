@@ -2,10 +2,11 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:sqflite/sqflite.dart' as sqflite;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-/// Manages the local on-device SQLite + FTS5 database across Android, Windows,
-/// macOS, and Linux.
+/// Manages the local on-device SQLite (+ FTS5/FTS4/fallback) database across
+/// Android, Windows, macOS, and Linux.
 class SpeechieDatabase {
   SpeechieDatabase._(this.db);
 
@@ -13,28 +14,36 @@ class SpeechieDatabase {
 
   static bool _ffiInitialized = false;
 
-  static void _ensureDesktopFfi() {
-    if (_ffiInitialized) return;
+  static DatabaseFactory _resolveFactory() {
     if (Platform.isLinux || Platform.isWindows || Platform.isMacOS) {
-      sqfliteFfiInit();
-      databaseFactory = databaseFactoryFfi;
+      if (!_ffiInitialized) {
+        sqfliteFfiInit();
+        _ffiInitialized = true;
+      }
+      return databaseFactoryFfi;
     }
-    _ffiInitialized = true;
+    // On Android & iOS, use the native sqflite plugin factory directly instead
+    // of relying on sqflite_common_ffi's uninitialized global databaseFactory.
+    return sqflite.databaseFactorySqflitePlugin;
   }
 
   static Future<SpeechieDatabase> open({String? overridePath}) async {
-    _ensureDesktopFfi();
+    final factory = _resolveFactory();
 
     final String dbPath;
     if (overridePath != null) {
       dbPath = overridePath;
+    } else if (Platform.isAndroid || Platform.isIOS) {
+      final dbDir = await factory.getDatabasesPath();
+      await Directory(dbDir).create(recursive: true);
+      dbPath = p.join(dbDir, 'speechie.db');
     } else {
       final dir = await getApplicationSupportDirectory();
       await dir.create(recursive: true);
       dbPath = p.join(dir.path, 'speechie.db');
     }
 
-    final db = await databaseFactory.openDatabase(
+    final db = await factory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
         version: 1,
@@ -175,13 +184,9 @@ class SpeechieDatabase {
     ''');
 
     // Full-text search index over transcript segments and summaries.
-    await db.execute('''
-      CREATE VIRTUAL TABLE search_index USING fts5(
-        recording_id UNINDEXED,
-        source_kind UNINDEXED,
-        content
-      )
-    ''');
+    // Android's system SQLite often omits FTS5, so fall back cleanly to FTS4
+    // or a standard indexed table without ever failing database creation.
+    await _createSearchIndexTable(db);
 
     await db.execute(
       'CREATE INDEX idx_segments_recording ON transcript_segments(recording_id, sort_order)',
@@ -191,6 +196,47 @@ class SpeechieDatabase {
     );
     await db.execute(
       'CREATE INDEX idx_speakers_recording ON speakers(recording_id, speaker_index)',
+    );
+  }
+
+  static Future<void> _createSearchIndexTable(Database db) async {
+    try {
+      await db.execute('''
+        CREATE VIRTUAL TABLE search_index USING fts5(
+          recording_id UNINDEXED,
+          source_kind UNINDEXED,
+          content
+        )
+      ''');
+      return;
+    } catch (_) {
+      // FTS5 module not compiled in (common on Android system SQLite).
+    }
+
+    try {
+      await db.execute('''
+        CREATE VIRTUAL TABLE search_index USING fts4(
+          recording_id,
+          source_kind,
+          content,
+          notindexed=recording_id,
+          notindexed=source_kind
+        )
+      ''');
+      return;
+    } catch (_) {
+      // FTS4 unavailable; fall back to a regular table queried via LIKE.
+    }
+
+    await db.execute('''
+      CREATE TABLE search_index (
+        recording_id TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        content TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX idx_search_recording ON search_index(recording_id)',
     );
   }
 

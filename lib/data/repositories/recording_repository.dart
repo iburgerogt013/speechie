@@ -310,12 +310,19 @@ class RecordingRepository {
           ids.add(row['recording_id'] as String);
         }
       } catch (_) {
-        // Fallback LIKE search if FTS expression cannot be parsed.
+        // Fallback LIKE search if FTS expression/module is unavailable (e.g. Android without FTS5).
         final segRows = await _db.rawQuery(
           'SELECT DISTINCT recording_id FROM transcript_segments WHERE text LIKE ?',
           [likePattern],
         );
         for (final row in segRows) {
+          ids.add(row['recording_id'] as String);
+        }
+        final sumRows = await _db.rawQuery(
+          'SELECT DISTINCT recording_id FROM summaries WHERE content_markdown LIKE ?',
+          [likePattern],
+        );
+        for (final row in sumRows) {
           ids.add(row['recording_id'] as String);
         }
       }
