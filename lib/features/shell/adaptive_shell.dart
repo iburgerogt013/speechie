@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../app/providers.dart';
+import '../../app/theme.dart';
+import '../../app/widgets/modern_ui.dart';
 import '../../domain/models/recording.dart';
 import '../../l10n/app_localizations.dart';
 import '../library/library_screen.dart';
@@ -14,11 +16,10 @@ import '../recorder/recorder_screen.dart';
 import '../recording_detail/recording_detail_screen.dart';
 import '../settings/settings_screen.dart';
 
-/// Adaptive cross-platform shell:
-/// - Desktop (>= 840px): Editorial navigation rail + master/detail split view
-///   + drag-and-drop audio import anywhere in the window.
-/// - Mobile (< 840px): Compact focus-flow with bottom navigation bar + Android
-///   Share Intent receiver.
+/// Adaptive cross-platform workspace shell:
+/// - Wide Desktop (>= 1080px): Full 228px Linear/Notion sidebar + master/detail split view.
+/// - Compact Desktop (840–1079px): 72px icon rail + master/detail split view.
+/// - Mobile (< 840px): Sleek bottom navigation bar + Android Share Intent receiver.
 class AdaptiveShell extends ConsumerStatefulWidget {
   const AdaptiveShell({super.key});
 
@@ -75,7 +76,17 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> {
     String? lastImportedId;
     for (final path in paths) {
       final ext = p.extension(path).toLowerCase();
-      const allowed = {'.wav', '.mp3', '.m4a', '.ogg', '.flac', '.mp4', '.webm', '.opus', '.aac'};
+      const allowed = {
+        '.wav',
+        '.mp3',
+        '.m4a',
+        '.ogg',
+        '.flac',
+        '.mp4',
+        '.webm',
+        '.opus',
+        '.aac',
+      };
       if (!allowed.contains(ext)) continue;
 
       final result = await pipeline.processAudioFile(
@@ -102,48 +113,86 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> {
     }
   }
 
+  void _cycleThemeMode() {
+    final settings = ref.read(appSettingsProvider);
+    final notifier = ref.read(appSettingsProvider.notifier);
+    final isDarkNow = Theme.of(context).brightness == Brightness.dark;
+    if (settings.themeMode == ThemeMode.system) {
+      notifier.setThemeMode(isDarkNow ? ThemeMode.light : ThemeMode.dark);
+    } else if (settings.themeMode == ThemeMode.dark) {
+      notifier.setThemeMode(ThemeMode.light);
+    } else {
+      notifier.setThemeMode(ThemeMode.dark);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final isWide = MediaQuery.sizeOf(context).width >= 840;
+    final c = SpeechieColors.of(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final isDesktop = width >= 840;
+    final isExpandedSidebar = width >= 1080;
     final selectedId = ref.watch(selectedRecordingIdProvider);
 
     final destinations = [
-      (icon: Icons.library_books_outlined, active: Icons.library_books, label: l10n.navLibrary),
-      (icon: Icons.mic_none_outlined, active: Icons.mic, label: l10n.navRecord),
-      (icon: Icons.memory_outlined, active: Icons.memory, label: l10n.navModels),
-      (icon: Icons.tune_outlined, active: Icons.tune, label: l10n.navSettings),
+      (
+        icon: Icons.library_books_outlined,
+        active: Icons.library_books_rounded,
+        label: l10n.navLibrary,
+      ),
+      (
+        icon: Icons.mic_none_rounded,
+        active: Icons.mic_rounded,
+        label: l10n.navRecord,
+      ),
+      (
+        icon: Icons.memory_outlined,
+        active: Icons.memory_rounded,
+        label: l10n.navModels,
+      ),
+      (
+        icon: Icons.tune_outlined,
+        active: Icons.tune_rounded,
+        label: l10n.navSettings,
+      ),
     ];
 
     Widget bodyContent;
     if (_tabIndex == 0) {
-      if (isWide) {
+      if (isDesktop) {
+        final listWidth = width >= 1360 ? 356.0 : 324.0;
         bodyContent = Row(
           children: [
             SizedBox(
-              width: 360,
+              width: listWidth,
               child: LibraryScreen(
+                isSplitPane: true,
                 onOpenRecording: (id) =>
                     ref.read(selectedRecordingIdProvider.notifier).select(id),
                 onGoToRecord: () => setState(() => _tabIndex = 1),
               ),
             ),
-            const VerticalDivider(width: 1),
+            VerticalDivider(width: 1, thickness: 1, color: c.border),
             Expanded(
-              child: selectedId != null
-                  ? RecordingDetailScreen(
-                      key: ValueKey(selectedId),
-                      recordingId: selectedId,
-                      embedded: true,
-                    )
-                  : _DesktopEmptyDetailPane(
-                      onRecord: () => setState(() => _tabIndex = 1),
-                    ),
+              child: Container(
+                color: c.surface,
+                child: selectedId != null
+                    ? RecordingDetailScreen(
+                        key: ValueKey(selectedId),
+                        recordingId: selectedId,
+                        embedded: true,
+                      )
+                    : _DesktopEmptyDetailPane(
+                        onRecord: () => setState(() => _tabIndex = 1),
+                      ),
+              ),
             ),
           ],
         );
       } else {
         bodyContent = LibraryScreen(
+          isSplitPane: false,
           onOpenRecording: (id) {
             Navigator.of(context).push(
               MaterialPageRoute(
@@ -159,7 +208,7 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> {
         onRecordingCreated: (id) {
           ref.read(selectedRecordingIdProvider.notifier).select(id);
           setState(() => _tabIndex = 0);
-          if (!isWide) {
+          if (!isDesktop) {
             Navigator.of(context).push(
               MaterialPageRoute(
                 builder: (_) => RecordingDetailScreen(recordingId: id),
@@ -175,62 +224,44 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> {
     }
 
     final scaffold = Scaffold(
-      body: isWide
+      backgroundColor: c.canvas,
+      body: isDesktop
           ? Row(
               children: [
-                NavigationRail(
+                _DesktopSidebar(
+                  expanded: isExpandedSidebar,
                   selectedIndex: _tabIndex,
-                  onDestinationSelected: (i) => setState(() => _tabIndex = i),
-                  labelType: NavigationRailLabelType.all,
-                  leading: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    child: Column(
-                      children: [
-                        Icon(
-                          Icons.graphic_eq_rounded,
-                          size: 28,
-                          color: Theme.of(context).colorScheme.primary,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          l10n.appName,
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelSmall
-                              ?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                      ],
-                    ),
-                  ),
-                  destinations: destinations
-                      .map(
-                        (d) => NavigationRailDestination(
-                          icon: Icon(d.icon),
-                          selectedIcon: Icon(d.active),
-                          label: Text(d.label),
-                        ),
-                      )
-                      .toList(),
+                  destinations: destinations,
+                  appName: l10n.appName,
+                  recordCtaLabel: l10n.actionRecord,
+                  onSelect: (i) => setState(() => _tabIndex = i),
+                  onQuickRecord: () => setState(() => _tabIndex = 1),
+                  onToggleTheme: _cycleThemeMode,
                 ),
-                const VerticalDivider(width: 1),
+                VerticalDivider(width: 1, thickness: 1, color: c.border),
                 Expanded(child: bodyContent),
               ],
             )
           : bodyContent,
-      bottomNavigationBar: isWide
+      bottomNavigationBar: isDesktop
           ? null
-          : NavigationBar(
-              selectedIndex: _tabIndex,
-              onDestinationSelected: (i) => setState(() => _tabIndex = i),
-              destinations: destinations
-                  .map(
-                    (d) => NavigationDestination(
-                      icon: Icon(d.icon),
-                      selectedIcon: Icon(d.active),
-                      label: d.label,
-                    ),
-                  )
-                  .toList(),
+          : Container(
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: c.border)),
+              ),
+              child: NavigationBar(
+                selectedIndex: _tabIndex,
+                onDestinationSelected: (i) => setState(() => _tabIndex = i),
+                destinations: destinations
+                    .map(
+                      (d) => NavigationDestination(
+                        icon: Icon(d.icon),
+                        selectedIcon: Icon(d.active),
+                        label: d.label,
+                      ),
+                    )
+                    .toList(),
+              ),
             ),
     );
 
@@ -245,32 +276,36 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> {
             Positioned.fill(
               child: IgnorePointer(
                 child: Container(
-                  color: Theme.of(context)
-                      .colorScheme
-                      .primary
-                      .withValues(alpha: 0.14),
+                  color: c.accent.withValues(alpha: 0.12),
                   child: Center(
-                    child: Card(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 28,
-                          vertical: 20,
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.file_upload_outlined,
-                              size: 40,
-                              color: Theme.of(context).colorScheme.primary,
-                            ),
-                            const SizedBox(height: 10),
-                            Text(
-                              l10n.dropAudioHere,
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                          ],
-                        ),
+                    child: SpeechieSurface(
+                      elevated: true,
+                      borderColor: c.accent,
+                      radius: 18,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 36,
+                        vertical: 28,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SpeechieIconBox(
+                            icon: Icons.file_upload_rounded,
+                            color: c.accent,
+                            backgroundColor: c.accentSoft,
+                            size: 52,
+                          ),
+                          const SizedBox(height: 14),
+                          Text(
+                            l10n.dropAudioHere,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'WAV · MP3 · M4A · OGG · FLAC · MP4',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -283,6 +318,328 @@ class _AdaptiveShellState extends ConsumerState<AdaptiveShell> {
   }
 }
 
+class _DesktopSidebar extends StatelessWidget {
+  const _DesktopSidebar({
+    required this.expanded,
+    required this.selectedIndex,
+    required this.destinations,
+    required this.appName,
+    required this.recordCtaLabel,
+    required this.onSelect,
+    required this.onQuickRecord,
+    required this.onToggleTheme,
+  });
+
+  final bool expanded;
+  final int selectedIndex;
+  final List<({IconData icon, IconData active, String label})> destinations;
+  final String appName;
+  final String recordCtaLabel;
+  final ValueChanged<int> onSelect;
+  final VoidCallback onQuickRecord;
+  final VoidCallback onToggleTheme;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SpeechieColors.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      width: expanded ? 228 : 72,
+      color: c.sidebarBg,
+      child: SafeArea(
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: expanded ? 12 : 10,
+            vertical: 14,
+          ),
+          child: Column(
+            crossAxisAlignment:
+                expanded ? CrossAxisAlignment.stretch : CrossAxisAlignment.center,
+            children: [
+              // Brand header
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: expanded ? 6 : 0,
+                  vertical: 4,
+                ),
+                child: Row(
+                  mainAxisAlignment: expanded
+                      ? MainAxisAlignment.start
+                      : MainAxisAlignment.center,
+                  children: [
+                    const SpeechieBrandMark(size: 30),
+                    if (expanded) ...[
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              appName,
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.3,
+                                color: c.inkPrimary,
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: c.success,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '100% lokaal',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w500,
+                                    color: c.inkMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+
+              // Primary quick-record CTA
+              if (expanded)
+                FilledButton.icon(
+                  onPressed: onQuickRecord,
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 11,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  icon: const Icon(Icons.mic_rounded, size: 17),
+                  label: Text(recordCtaLabel),
+                )
+              else
+                Tooltip(
+                  message: recordCtaLabel,
+                  child: FilledButton(
+                    onPressed: onQuickRecord,
+                    style: FilledButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(44, 42),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    child: const Icon(Icons.mic_rounded, size: 19),
+                  ),
+                ),
+
+              const SizedBox(height: 18),
+              if (expanded)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                  child: Text(
+                    'WERKRUIMTE',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.7,
+                      color: c.inkMuted,
+                    ),
+                  ),
+                ),
+
+              // Navigation items
+              for (var i = 0; i < destinations.length; i++) ...[
+                _SidebarNavItem(
+                  expanded: expanded,
+                  selected: selectedIndex == i,
+                  icon: destinations[i].icon,
+                  activeIcon: destinations[i].active,
+                  label: destinations[i].label,
+                  onTap: () => onSelect(i),
+                ),
+                const SizedBox(height: 3),
+              ],
+
+              const Spacer(),
+
+              // Footer privacy pill + theme switch
+              Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: expanded ? 10 : 0,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: c.surface,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: c.border),
+                ),
+                child: expanded
+                    ? Row(
+                        children: [
+                          Icon(
+                            Icons.shield_outlined,
+                            size: 16,
+                            color: c.success,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Geen cloud',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: c.inkSecondary,
+                              ),
+                            ),
+                          ),
+                          Tooltip(
+                            message: isDark ? 'Lichte modus' : 'Donkere modus',
+                            child: InkWell(
+                              onTap: onToggleTheme,
+                              borderRadius: BorderRadius.circular(7),
+                              child: Padding(
+                                padding: const EdgeInsets.all(4),
+                                child: Icon(
+                                  isDark
+                                      ? Icons.light_mode_outlined
+                                      : Icons.dark_mode_outlined,
+                                  size: 16,
+                                  color: c.inkSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Center(
+                        child: Tooltip(
+                          message: isDark ? 'Lichte modus' : 'Donkere modus',
+                          child: InkWell(
+                            onTap: onToggleTheme,
+                            borderRadius: BorderRadius.circular(8),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(
+                                isDark
+                                    ? Icons.light_mode_outlined
+                                    : Icons.dark_mode_outlined,
+                                size: 18,
+                                color: c.inkSecondary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SidebarNavItem extends StatefulWidget {
+  const _SidebarNavItem({
+    required this.expanded,
+    required this.selected,
+    required this.icon,
+    required this.activeIcon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final bool expanded;
+  final bool selected;
+  final IconData icon;
+  final IconData activeIcon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  State<_SidebarNavItem> createState() => _SidebarNavItemState();
+}
+
+class _SidebarNavItemState extends State<_SidebarNavItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SpeechieColors.of(context);
+    final bg = widget.selected
+        ? c.accentSoft
+        : (_hovered ? c.surfaceHover.withValues(alpha: 0.55) : Colors.transparent);
+    final fg = widget.selected ? c.accent : c.inkSecondary;
+
+    final content = MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: InkWell(
+        onTap: widget.onTap,
+        borderRadius: BorderRadius.circular(9),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: EdgeInsets.symmetric(
+            horizontal: widget.expanded ? 10 : 0,
+            vertical: 9,
+          ),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Row(
+            mainAxisAlignment: widget.expanded
+                ? MainAxisAlignment.start
+                : MainAxisAlignment.center,
+            children: [
+              Icon(
+                widget.selected ? widget.activeIcon : widget.icon,
+                size: 19,
+                color: fg,
+              ),
+              if (widget.expanded) ...[
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight:
+                          widget.selected ? FontWeight.w600 : FontWeight.w500,
+                      color: widget.selected ? c.inkPrimary : c.inkSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (widget.expanded) return content;
+    return Tooltip(message: widget.label, child: content);
+  }
+}
+
 class _DesktopEmptyDetailPane extends StatelessWidget {
   const _DesktopEmptyDetailPane({required this.onRecord});
 
@@ -291,23 +648,29 @@ class _DesktopEmptyDetailPane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final c = SpeechieColors.of(context);
     final theme = Theme.of(context);
+
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
+        constraints: const BoxConstraints(maxWidth: 460),
         child: Padding(
-          padding: const EdgeInsets.all(32),
+          padding: const EdgeInsets.all(36),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                Icons.graphic_eq_rounded,
-                size: 48,
-                color: theme.colorScheme.primary.withValues(alpha: 0.65),
+              const SpeechieBrandMark(size: 52),
+              const SizedBox(height: 18),
+              SpeechiePill(
+                label: l10n.privacyTagline,
+                dotColor: c.success,
+                foregroundColor: c.success,
+                backgroundColor: c.successSoft,
+                borderColor: c.success.withValues(alpha: 0.25),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               Text(
-                l10n.privacyTagline,
+                'Selecteer een opname of start een nieuwe',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.titleLarge,
               ),
@@ -316,14 +679,45 @@ class _DesktopEmptyDetailPane extends StatelessWidget {
                 l10n.emptyLibrarySubtitle,
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.textTheme.bodySmall?.color,
+                  color: c.inkSecondary,
                 ),
               ),
-              const SizedBox(height: 20),
-              FilledButton.icon(
-                onPressed: onRecord,
-                icon: const Icon(Icons.mic),
-                label: Text(l10n.actionRecord),
+              const SizedBox(height: 22),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    onPressed: onRecord,
+                    icon: const Icon(Icons.mic_rounded, size: 18),
+                    label: Text(l10n.actionRecord),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 22),
+              SpeechieSurface(
+                color: c.surfaceSubtle,
+                radius: 12,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.drag_indicator_rounded,
+                      size: 16,
+                      color: c.inkMuted,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'Tip: sleep een audio- of videobestand rechtstreeks in dit venster',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),

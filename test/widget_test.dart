@@ -60,4 +60,34 @@ void main() {
     expect(find.text('Uitgebreid'), findsOneWidget);
     expect(find.text('Eigen opdracht'), findsOneWidget);
   });
+
+  testWidgets('Redesigned workspace renders all 4 tabs cleanly on desktop and mobile',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({'onboarding_done': true});
+    final prefs = await SharedPreferences.getInstance();
+    final db = await SpeechieDatabase.openInMemory();
+    addTearDown(db.close);
+
+    for (final size in const [Size(1360, 840), Size(390, 844)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            databaseProvider.overrideWithValue(db),
+          ],
+          child: const SpeechieApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      for (final tab in const ['Opnemen', 'Modellen', 'Instellingen', 'Opnames']) {
+        await tester.tap(find.text(tab).first);
+        await tester.pumpAndSettle();
+      }
+    }
+    addTearDown(tester.view.resetPhysicalSize);
+  });
 }

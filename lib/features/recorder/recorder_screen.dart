@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../app/providers.dart';
+import '../../app/theme.dart';
+import '../../app/widgets/modern_ui.dart';
 import '../../domain/models/recording.dart';
 import '../../domain/services/speaker_name_sync.dart';
 import '../../l10n/app_localizations.dart';
@@ -34,6 +37,7 @@ class _RecorderScreenState extends ConsumerState<RecorderScreen> {
   bool _isPaused = false;
   bool _isProcessing = false;
   int _elapsedMs = 0;
+  int _waveTick = 0;
   Timer? _timer;
   String? _errorMessage;
 
@@ -133,6 +137,7 @@ class _RecorderScreenState extends ConsumerState<RecorderScreen> {
         _isRecording = true;
         _isPaused = false;
         _elapsedMs = 0;
+        _waveTick = 0;
       });
 
       if (activeWavPath != null) {
@@ -142,7 +147,10 @@ class _RecorderScreenState extends ConsumerState<RecorderScreen> {
       _timer?.cancel();
       _timer = Timer.periodic(const Duration(milliseconds: 250), (_) {
         if (!_isPaused && mounted) {
-          setState(() => _elapsedMs += 250);
+          setState(() {
+            _elapsedMs += 250;
+            _waveTick++;
+          });
           if (androidPlatform.isSupported && _elapsedMs % 1000 == 0) {
             androidPlatform.updateForegroundRecording(
               title: title,
@@ -163,7 +171,6 @@ class _RecorderScreenState extends ConsumerState<RecorderScreen> {
   Future<void> _togglePause() async {
     final androidPlatform = ref.read(androidPlatformServiceProvider);
     if (_source == RecordingSource.desktopSystemAudio) {
-      // Loopback capture streams continuously; pausing is only for microphone mode.
       return;
     }
 
@@ -337,226 +344,475 @@ class _RecorderScreenState extends ConsumerState<RecorderScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final c = SpeechieColors.of(context);
     final theme = Theme.of(context);
     final settings = ref.watch(appSettingsProvider);
 
+    final statusColor = _isProcessing
+        ? c.accent
+        : _isRecording
+            ? (_isPaused ? c.warning : c.danger)
+            : c.success;
+    final statusBg = _isProcessing
+        ? c.accentSoft
+        : _isRecording
+            ? (_isPaused ? c.warningSoft : c.dangerSoft)
+            : c.successSoft;
+    final statusLabel = _isProcessing
+        ? l10n.statusProcessing
+        : _isRecording
+            ? (_isPaused ? l10n.recordingPaused : l10n.recordingInProgress)
+            : l10n.recordingReady;
+
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.navRecord)),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 580),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      children: [
-                        TextField(
-                          controller: _titleController,
-                          enabled: !_isProcessing,
-                          decoration: const InputDecoration(
-                            labelText: 'Titel (optioneel)',
-                            hintText: 'Bijv. Weekoverleg of Klantgesprek',
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        if (_isDesktop) ...[
-                          SegmentedButton<RecordingSource>(
-                            segments: [
-                              ButtonSegment(
-                                value: RecordingSource.microphone,
-                                icon: const Icon(Icons.mic_none),
-                                label: Text(l10n.recordSourceMic),
+      backgroundColor: c.canvas,
+      body: Column(
+        children: [
+          SpeechiePageHeader(
+            title: l10n.navRecord,
+            subtitle: 'Neem spraak of systeemgeluid op — 100% lokaal verwerkt',
+            trailing: SpeechiePill(
+              label: 'Lokaal',
+              dotColor: c.success,
+              foregroundColor: c.success,
+              backgroundColor: c.successSoft,
+              borderColor: c.success.withValues(alpha: 0.25),
+            ),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 680),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Hero Studio Card
+                      SpeechieSurface(
+                        elevated: true,
+                        radius: 18,
+                        borderColor: _isRecording && !_isPaused
+                            ? c.danger.withValues(alpha: 0.45)
+                            : c.border,
+                        padding: const EdgeInsets.fromLTRB(28, 28, 28, 26),
+                        child: Column(
+                          children: [
+                            SpeechiePill(
+                              label: statusLabel,
+                              dotColor: statusColor,
+                              foregroundColor: statusColor,
+                              backgroundColor: statusBg,
+                              borderColor: statusColor.withValues(alpha: 0.28),
+                            ),
+                            const SizedBox(height: 18),
+                            Text(
+                              SpeakerNameSyncService.formatTimestamp(_elapsedMs),
+                              style: TextStyle(
+                                fontSize: 52,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -1.5,
+                                color: c.inkPrimary,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
-                              ButtonSegment(
-                                value: RecordingSource.desktopSystemAudio,
-                                icon: const Icon(Icons.desktop_windows_outlined),
-                                label: Text(l10n.recordSourceSystem),
+                            ),
+                            const SizedBox(height: 14),
+                            _AudioWaveformVisualizer(
+                              active: _isRecording && !_isPaused,
+                              paused: _isPaused,
+                              tick: _waveTick,
+                            ),
+                            const SizedBox(height: 24),
+                            if (_isProcessing)
+                              Column(
+                                children: [
+                                  const SizedBox(
+                                    width: 28,
+                                    height: 28,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.6,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    'Audio transcriberen op dit apparaat…',
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                ],
+                              )
+                            else if (!_isRecording)
+                              FilledButton.icon(
+                                onPressed: _startRecording,
+                                style: FilledButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 28,
+                                    vertical: 15,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                ),
+                                icon: const Icon(Icons.mic_rounded, size: 20),
+                                label: Text(l10n.actionRecord),
+                              )
+                            else
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 10,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  if (_source == RecordingSource.microphone)
+                                    OutlinedButton.icon(
+                                      onPressed: _togglePause,
+                                      icon: Icon(
+                                        _isPaused
+                                            ? Icons.play_arrow_rounded
+                                            : Icons.pause_rounded,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        _isPaused ? 'Hervatten' : 'Pauzeren',
+                                      ),
+                                    ),
+                                  FilledButton.icon(
+                                    onPressed: _stopAndProcess,
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: c.danger,
+                                      foregroundColor: Colors.white,
+                                    ),
+                                    icon: const Icon(Icons.stop_rounded, size: 18),
+                                    label: Text(l10n.stopAndProcess),
+                                  ),
+                                  TextButton(
+                                    onPressed: _cancelRecording,
+                                    child: Text(l10n.cancel),
+                                  ),
+                                ],
                               ),
-                            ],
-                            selected: {_source},
-                            onSelectionChanged: _isRecording
-                                ? null
-                                : (sel) => setState(() => _source = sel.first),
-                          ),
-                          if (_source == RecordingSource.desktopSystemAudio) ...[
-                            const SizedBox(height: 10),
-                            if (_desktopCaps != null)
-                              Align(
-                                alignment: Alignment.centerLeft,
-                                child: Text(
-                                  _desktopCaps!.description,
-                                  style: theme.textTheme.bodySmall,
+                            if (_isRecording && settings.liveTranscription) ...[
+                              const SizedBox(height: 22),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: c.surfaceSubtle,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: c.border),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Icon(
+                                          Icons.subtitles_outlined,
+                                          size: 15,
+                                          color: c.accent,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          'Live-preview (eindpas met sprekerherkenning na stoppen)',
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                            color: c.inkSecondary,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      _liveSegments.isEmpty
+                                          ? 'Luisteren…'
+                                          : _liveSegments
+                                              .map((s) => s.text)
+                                              .join(' '),
+                                      style: theme.textTheme.bodyMedium,
+                                    ),
+                                  ],
                                 ),
                               ),
+                            ],
+                            if (_errorMessage != null) ...[
+                              const SizedBox(height: 14),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.dangerSoft,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: c.danger.withValues(alpha: 0.3),
+                                  ),
+                                ),
+                                child: Text(
+                                  _errorMessage!,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: c.danger,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+
+                      const SizedBox(height: 18),
+                      const SpeechieSectionHeader(title: 'Opname-instellingen'),
+
+                      // Options Card
+                      SpeechieSurface(
+                        radius: 14,
+                        padding: const EdgeInsets.all(18),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            TextField(
+                              controller: _titleController,
+                              enabled: !_isProcessing,
+                              decoration: const InputDecoration(
+                                labelText: 'Titel (optioneel)',
+                                hintText: 'Bijv. Weekoverleg of Klantgesprek',
+                                prefixIcon: Icon(Icons.title_rounded, size: 18),
+                              ),
+                            ),
+                            if (_isDesktop) ...[
+                              const SizedBox(height: 16),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _SourceOptionTile(
+                                      icon: Icons.mic_none_rounded,
+                                      label: l10n.recordSourceMic,
+                                      selected:
+                                          _source == RecordingSource.microphone,
+                                      disabled: _isRecording,
+                                      onTap: () => setState(
+                                        () =>
+                                            _source = RecordingSource.microphone,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: _SourceOptionTile(
+                                      icon: Icons.desktop_windows_outlined,
+                                      label: l10n.recordSourceSystem,
+                                      selected: _source ==
+                                          RecordingSource.desktopSystemAudio,
+                                      disabled: _isRecording,
+                                      onTap: () => setState(
+                                        () => _source =
+                                            RecordingSource.desktopSystemAudio,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (_source ==
+                                  RecordingSource.desktopSystemAudio) ...[
+                                const SizedBox(height: 10),
+                                if (_desktopCaps != null)
+                                  Text(
+                                    _desktopCaps!.description,
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                SwitchListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  value: _includeMicWithSystem,
+                                  onChanged: _isRecording
+                                      ? null
+                                      : (v) => setState(
+                                            () => _includeMicWithSystem = v,
+                                          ),
+                                  title: const Text('Ook microfoon meenemen'),
+                                  subtitle: Text(
+                                    'Mixt jouw eigen stem en het systeemgeluid lokaal samen.',
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                ),
+                              ],
+                            ],
+                            const SizedBox(height: 8),
+                            Divider(height: 1, color: c.border),
                             SwitchListTile(
-                              contentPadding: EdgeInsets.zero,
-                              value: _includeMicWithSystem,
+                              contentPadding: const EdgeInsets.only(top: 6),
+                              value: _diarizationEnabled,
                               onChanged: _isRecording
                                   ? null
-                                  : (v) =>
-                                      setState(() => _includeMicWithSystem = v),
-                              title: const Text('Ook microfoon meenemen'),
+                                  : (v) => setState(
+                                        () => _diarizationEnabled = v,
+                                      ),
+                              title: Text(l10n.enableDiarization),
                               subtitle: Text(
-                                'Mixt jouw eigen stem en het systeemgeluid lokaal samen.',
+                                l10n.enableDiarizationHint,
                                 style: theme.textTheme.bodySmall,
                               ),
                             ),
                           ],
-                          const SizedBox(height: 12),
-                        ],
-                        SwitchListTile(
-                          contentPadding: EdgeInsets.zero,
-                          value: _diarizationEnabled,
-                          onChanged: _isRecording
-                              ? null
-                              : (v) => setState(() => _diarizationEnabled = v),
-                          title: Text(l10n.enableDiarization),
-                          subtitle: Text(
-                            l10n.enableDiarizationHint,
-                            style: theme.textTheme.bodySmall,
-                          ),
                         ),
-                        const Divider(height: 28),
-                        Text(
-                          SpeakerNameSyncService.formatTimestamp(_elapsedMs),
-                          style: theme.textTheme.headlineMedium?.copyWith(
-                            fontSize: 44,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          _isProcessing
-                              ? l10n.statusProcessing
-                              : _isRecording
-                                  ? (_isPaused
-                                      ? l10n.recordingPaused
-                                      : l10n.recordingInProgress)
-                                  : l10n.recordingReady,
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        const SizedBox(height: 24),
-                        if (_isProcessing)
-                          const CircularProgressIndicator()
-                        else if (!_isRecording)
-                          FilledButton.icon(
-                            onPressed: _startRecording,
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 28,
-                                vertical: 16,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(30),
-                              ),
-                            ),
-                            icon: const Icon(Icons.mic),
-                            label: Text(l10n.actionRecord),
-                          )
-                        else
-                          Wrap(
-                            spacing: 12,
-                            runSpacing: 10,
-                            alignment: WrapAlignment.center,
+                      ),
+
+                      const SizedBox(height: 14),
+
+                      // Import existing audio card
+                      InkWell(
+                        onTap: _isProcessing ? null : _importFile,
+                        borderRadius: BorderRadius.circular(14),
+                        child: SpeechieSurface(
+                          radius: 14,
+                          padding: const EdgeInsets.all(16),
+                          child: Row(
                             children: [
-                              if (_source == RecordingSource.microphone)
-                                OutlinedButton.icon(
-                                  onPressed: _togglePause,
-                                  icon: Icon(
-                                    _isPaused ? Icons.play_arrow : Icons.pause,
-                                  ),
-                                  label:
-                                      Text(_isPaused ? 'Hervatten' : 'Pauzeren'),
-                                ),
-                              FilledButton.icon(
-                                onPressed: _stopAndProcess,
-                                icon: const Icon(Icons.stop),
-                                label: Text(l10n.stopAndProcess),
+                              SpeechieIconBox(
+                                icon: Icons.file_upload_outlined,
+                                color: c.accent,
+                                backgroundColor: c.accentSoft,
+                                size: 40,
                               ),
-                              TextButton(
-                                onPressed: _cancelRecording,
-                                child: Text(l10n.cancel),
-                              ),
-                            ],
-                          ),
-                        if (_isRecording && settings.liveTranscription) ...[
-                          const SizedBox(height: 20),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Icon(
-                                      Icons.subtitles_outlined,
-                                      size: 16,
-                                      color: theme.colorScheme.primary,
-                                    ),
-                                    const SizedBox(width: 6),
                                     Text(
-                                      'Live-preview (eindpas met sprekerherkenning na stoppen)',
-                                      style: theme.textTheme.bodySmall?.copyWith(
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                                      l10n.actionImport,
+                                      style: theme.textTheme.titleMedium,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'WAV, MP3, M4A, OGG, FLAC, MP4 — blijft 100% op dit apparaat',
+                                      style: theme.textTheme.bodySmall,
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  _liveSegments.isEmpty
-                                      ? 'Luisteren…'
-                                      : _liveSegments
-                                          .map((s) => s.text)
-                                          .join(' '),
-                                  style: theme.textTheme.bodyMedium,
-                                ),
-                              ],
-                            ),
+                              ),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                color: c.inkMuted,
+                              ),
+                            ],
                           ),
-                        ],
-                        if (_errorMessage != null) ...[
-                          const SizedBox(height: 14),
-                          Text(
-                            _errorMessage!,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.error,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 16),
-                Card(
-                  child: ListTile(
-                    leading: Icon(
-                      Icons.file_upload_outlined,
-                      color: theme.colorScheme.primary,
-                    ),
-                    title: Text(l10n.actionImport),
-                    subtitle: const Text(
-                      'WAV, MP3, M4A, OGG, FLAC, MP4 — blijft 100% op dit apparaat',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: _isProcessing ? null : _importFile,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SourceOptionTile extends StatelessWidget {
+  const _SourceOptionTile({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.disabled,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final bool disabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SpeechieColors.of(context);
+    return InkWell(
+      onTap: disabled ? null : onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        decoration: BoxDecoration(
+          color: selected ? c.accentSoft : c.surfaceSubtle,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? c.accent.withValues(alpha: 0.6) : c.border,
+          ),
         ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 17, color: selected ? c.accent : c.inkSecondary),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected ? c.accent : c.inkPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AudioWaveformVisualizer extends StatelessWidget {
+  const _AudioWaveformVisualizer({
+    required this.active,
+    required this.paused,
+    required this.tick,
+  });
+
+  final bool active;
+  final bool paused;
+  final int tick;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SpeechieColors.of(context);
+    const barCount = 24;
+    final barColor = active
+        ? c.danger
+        : (paused ? c.warning : c.borderStrong);
+
+    return SizedBox(
+      height: 36,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: List.generate(barCount, (i) {
+          final centerWeight = 1.0 - ((i - (barCount - 1) / 2).abs() / (barCount / 2));
+          final double height;
+          if (active) {
+            final wave = (math.sin(tick * 0.85 + i * 0.55) + 1) * 0.5;
+            height = 6 + (26 * (0.25 + 0.75 * wave) * (0.45 + 0.55 * centerWeight));
+          } else {
+            height = 5 + (10 * centerWeight);
+          }
+
+          return AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            width: 3.5,
+            height: height,
+            margin: const EdgeInsets.symmetric(horizontal: 2.5),
+            decoration: BoxDecoration(
+              color: barColor.withValues(alpha: active ? 0.85 : 0.45),
+              borderRadius: BorderRadius.circular(999),
+            ),
+          );
+        }),
       ),
     );
   }

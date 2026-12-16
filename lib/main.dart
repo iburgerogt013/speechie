@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app/providers.dart';
 import 'app/theme.dart';
+import 'app/widgets/modern_ui.dart';
 import 'core/security/app_lock_service.dart';
 import 'data/database/speechie_database.dart';
 import 'data/repositories/recording_repository.dart';
@@ -130,38 +131,49 @@ class _SpeechieBootstrapAppState extends State<SpeechieBootstrapApp> {
                 ? const Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      CircularProgressIndicator(),
-                      SizedBox(height: 16),
+                      SpeechieBrandMark(size: 52),
+                      SizedBox(height: 18),
+                      SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      ),
+                      SizedBox(height: 14),
                       Text('Speechie wordt gestart…'),
                     ],
                   )
                 : ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 420),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.error_outline, size: 42),
-                        const SizedBox(height: 12),
-                        const Text(
-                          'Kon lokale opslag niet starten',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
+                    child: SpeechieSurface(
+                      elevated: true,
+                      radius: 18,
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.error_outline_rounded, size: 40),
+                          const SizedBox(height: 12),
+                          const Text(
+                            'Kon lokale opslag niet starten',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 8),
-                        SelectableText(
-                          '$_startupError',
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 18),
-                        FilledButton.icon(
-                          onPressed: _initialize,
-                          icon: const Icon(Icons.refresh),
-                          label: const Text('Opnieuw proberen'),
-                        ),
-                      ],
+                          const SizedBox(height: 8),
+                          SelectableText(
+                            '$_startupError',
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 18),
+                          FilledButton.icon(
+                            onPressed: _initialize,
+                            icon: const Icon(Icons.refresh_rounded, size: 18),
+                            label: const Text('Opnieuw proberen'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
           ),

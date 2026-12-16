@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../app/providers.dart';
+import '../../app/theme.dart';
+import '../../app/widgets/modern_ui.dart';
 import '../../data/catalog/model_catalog.dart';
 import '../../domain/models/recording.dart';
 import '../../l10n/app_localizations.dart';
@@ -105,155 +107,360 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
     ref.read(dataRevisionProvider.notifier).bump();
   }
 
+  String _kindTitle(ModelKind kind) {
+    return switch (kind) {
+      ModelKind.whisperAsr => 'Spraakherkenning (Whisper)',
+      ModelKind.diarizationSegmentation ||
+      ModelKind.diarizationEmbedding =>
+        'Sprekerherkenning (Sherpa-ONNX)',
+      ModelKind.llmSummarizer => 'Samenvatten (Lokaal taalmodel)',
+    };
+  }
+
+  IconData _kindIcon(ModelKind kind) {
+    return switch (kind) {
+      ModelKind.whisperAsr => Icons.graphic_eq_rounded,
+      ModelKind.diarizationSegmentation ||
+      ModelKind.diarizationEmbedding =>
+        Icons.record_voice_over_outlined,
+      ModelKind.llmSummarizer => Icons.auto_awesome_outlined,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final c = SpeechieColors.of(context);
     final theme = Theme.of(context);
     final installedAsync = ref.watch(installedModelsProvider);
     final caps = ref.watch(nativeBridgeProvider).getCapabilities();
     final settings = ref.watch(appSettingsProvider);
 
-    return Scaffold(
-      appBar: AppBar(title: Text(l10n.modelsTitle)),
-      body: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.shield_outlined,
-                        color: theme.colorScheme.primary,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          l10n.modelsSubtitle,
-                          style: theme.textTheme.bodyMedium,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      Chip(
-                        avatar: Icon(
-                          caps.libraryLoaded
-                              ? Icons.check_circle_outline
-                              : Icons.info_outline,
-                          size: 16,
-                        ),
-                        label: Text(
-                          '${l10n.nativeCoreStatus}: ${caps.libraryLoaded ? 'v${caps.version}' : 'standby'}',
-                        ),
-                      ),
-                      Chip(label: Text('GPU: ${caps.gpuSummary}')),
-                      Chip(
-                        label: Text(
-                          'Profiel: ${settings.selectedProfile.name}',
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          OutlinedButton.icon(
-            onPressed: _importLocalModel,
-            icon: const Icon(Icons.folder_open_outlined),
-            label: Text(l10n.importLocalModel),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-          ),
-          const SizedBox(height: 18),
-          installedAsync.when(
-            data: (installed) {
-              return Column(
-                children: ModelCatalog.defaultModels.map((spec) {
-                  final localPath = installed[spec.id];
-                  final isInstalled = localPath != null;
-                  final progress = _downloadProgress[spec.id];
+    final grouped = <ModelKind, List<LocalModelSpec>>{
+      ModelKind.whisperAsr: [],
+      ModelKind.diarizationEmbedding: [],
+      ModelKind.llmSummarizer: [],
+    };
+    for (final spec in ModelCatalog.defaultModels) {
+      final bucket = spec.kind == ModelKind.diarizationSegmentation
+          ? ModelKind.diarizationEmbedding
+          : spec.kind;
+      grouped[bucket]?.add(spec);
+    }
 
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+    return Scaffold(
+      backgroundColor: c.canvas,
+      body: Column(
+        children: [
+          SpeechiePageHeader(
+            title: l10n.modelsTitle,
+            subtitle: l10n.modelsSubtitle,
+            trailing: OutlinedButton.icon(
+              onPressed: _importLocalModel,
+              icon: const Icon(Icons.folder_open_outlined, size: 17),
+              label: Text(l10n.importLocalModel),
+            ),
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 22),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 960),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Compact engine & hardware overview bar
+                      SpeechieSurface(
+                        radius: 14,
+                        padding: const EdgeInsets.all(16),
+                        child: Wrap(
+                          spacing: 10,
+                          runSpacing: 10,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        spec.name,
-                                        style: theme.textTheme.titleMedium,
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        '${ModelCatalog.formatBytes(spec.sizeBytes)} · ${spec.license} · ${spec.profile.name}',
-                                        style: theme.textTheme.bodySmall,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                if (progress != null)
-                                  SizedBox(
-                                    width: 84,
-                                    child: Text(
-                                      '${(progress * 100).round()}%',
-                                      textAlign: TextAlign.end,
-                                      style: theme.textTheme.titleMedium,
-                                    ),
-                                  )
-                                else if (isInstalled)
-                                  TextButton.icon(
-                                    onPressed: () =>
-                                        _removeModel(spec, localPath),
-                                    icon: const Icon(Icons.delete_outline, size: 18),
-                                    label: Text(l10n.modelRemove),
-                                  )
-                                else
-                                  FilledButton.tonalIcon(
-                                    onPressed: () => _downloadModel(spec),
-                                    icon: const Icon(Icons.download_outlined, size: 18),
-                                    label: Text(l10n.modelDownload),
-                                  ),
-                              ],
+                            SpeechiePill(
+                              dotColor:
+                                  caps.libraryLoaded ? c.success : c.warning,
+                              foregroundColor:
+                                  caps.libraryLoaded ? c.success : c.warning,
+                              backgroundColor: caps.libraryLoaded
+                                  ? c.successSoft
+                                  : c.warningSoft,
+                              borderColor:
+                                  (caps.libraryLoaded ? c.success : c.warning)
+                                      .withValues(alpha: 0.28),
+                              label:
+                                  '${l10n.nativeCoreStatus}: ${caps.libraryLoaded ? 'v${caps.version}' : 'standby'}',
                             ),
-                            if (progress != null) ...[
-                              const SizedBox(height: 10),
-                              LinearProgressIndicator(value: progress),
-                            ],
+                            SpeechiePill(
+                              icon: Icons.memory_rounded,
+                              label: 'GPU: ${caps.gpuSummary}',
+                            ),
+                            SpeechiePill(
+                              icon: Icons.tune_rounded,
+                              label: 'Profiel: ${settings.selectedProfile.name}',
+                            ),
+                            SpeechiePill(
+                              icon: Icons.verified_user_outlined,
+                              label: 'Alleen open-source · 100% offline',
+                            ),
                           ],
                         ),
                       ),
-                    ),
-                  );
-                }).toList(),
-              );
-            },
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => Text('$e'),
+                      const SizedBox(height: 22),
+
+                      installedAsync.when(
+                        data: (installed) {
+                          return LayoutBuilder(
+                            builder: (context, constraints) {
+                              final columns =
+                                  constraints.maxWidth >= 680 ? 2 : 1;
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  for (final entry in grouped.entries)
+                                    if (entry.value.isNotEmpty) ...[
+                                      SpeechieSectionHeader(
+                                        title: _kindTitle(entry.key),
+                                        trailing: Text(
+                                          '${entry.value.where((m) => installed.containsKey(m.id)).length}/${entry.value.length} geïnstalleerd',
+                                          style: theme.textTheme.bodySmall,
+                                        ),
+                                      ),
+                                      _ResponsiveModelGrid(
+                                        columns: columns,
+                                        children: entry.value.map((spec) {
+                                          final localPath = installed[spec.id];
+                                          final isInstalled = localPath != null;
+                                          final progress =
+                                              _downloadProgress[spec.id];
+                                          return _ModelSpecCard(
+                                            spec: spec,
+                                            icon: _kindIcon(spec.kind),
+                                            isInstalled: isInstalled,
+                                            progress: progress,
+                                            downloadLabel: l10n.modelDownload,
+                                            removeLabel: l10n.modelRemove,
+                                            onDownload: () =>
+                                                _downloadModel(spec),
+                                            onRemove: () =>
+                                                _removeModel(spec, localPath),
+                                          );
+                                        }).toList(),
+                                      ),
+                                      const SizedBox(height: 22),
+                                    ],
+                                ],
+                              );
+                            },
+                          );
+                        },
+                        loading: () => const Padding(
+                          padding: EdgeInsets.all(40),
+                          child: Center(child: CircularProgressIndicator()),
+                        ),
+                        error: (e, _) => Text('$e'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ResponsiveModelGrid extends StatelessWidget {
+  const _ResponsiveModelGrid({
+    required this.columns,
+    required this.children,
+  });
+
+  final int columns;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    if (columns <= 1) {
+      return Column(
+        children: [
+          for (var i = 0; i < children.length; i++) ...[
+            children[i],
+            if (i < children.length - 1) const SizedBox(height: 10),
+          ],
+        ],
+      );
+    }
+
+    final rows = <Widget>[];
+    for (var i = 0; i < children.length; i += columns) {
+      final rowChildren = <Widget>[];
+      for (var col = 0; col < columns; col++) {
+        if (col > 0) rowChildren.add(const SizedBox(width: 12));
+        final idx = i + col;
+        if (idx < children.length) {
+          rowChildren.add(Expanded(child: children[idx]));
+        } else {
+          rowChildren.add(const Expanded(child: SizedBox.shrink()));
+        }
+      }
+      rows.add(
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: rowChildren,
+          ),
+        ),
+      );
+      if (i + columns < children.length) {
+        rows.add(const SizedBox(height: 12));
+      }
+    }
+    return Column(children: rows);
+  }
+}
+
+class _ModelSpecCard extends StatelessWidget {
+  const _ModelSpecCard({
+    required this.spec,
+    required this.icon,
+    required this.isInstalled,
+    required this.progress,
+    required this.downloadLabel,
+    required this.removeLabel,
+    required this.onDownload,
+    required this.onRemove,
+  });
+
+  final LocalModelSpec spec;
+  final IconData icon;
+  final bool isInstalled;
+  final double? progress;
+  final String downloadLabel;
+  final String removeLabel;
+  final VoidCallback onDownload;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = SpeechieColors.of(context);
+    final theme = Theme.of(context);
+
+    return SpeechieSurface(
+      radius: 14,
+      borderColor: isInstalled ? c.success.withValues(alpha: 0.4) : c.border,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SpeechieIconBox(
+                icon: icon,
+                color: isInstalled ? c.success : c.accent,
+                backgroundColor: isInstalled ? c.successSoft : c.accentSoft,
+                size: 36,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      spec.name,
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 5),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        SpeechiePill(
+                          label: ModelCatalog.formatBytes(spec.sizeBytes),
+                        ),
+                        SpeechiePill(label: spec.license),
+                        SpeechiePill(label: spec.profile.name),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (progress != null) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(999),
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      minHeight: 6,
+                      backgroundColor: c.surfaceSubtle,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  '${(progress! * 100).round()}%',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: c.accent,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ] else
+            Row(
+              children: [
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: isInstalled
+                        ? SpeechiePill(
+                            label: 'Geïnstalleerd',
+                            dotColor: c.success,
+                            foregroundColor: c.success,
+                            backgroundColor: c.successSoft,
+                            borderColor: c.success.withValues(alpha: 0.25),
+                          )
+                        : Text(
+                            'Beschikbaar',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall,
+                          ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (isInstalled)
+                  TextButton.icon(
+                    onPressed: onRemove,
+                    style: TextButton.styleFrom(foregroundColor: c.danger),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                    label: Text(removeLabel),
+                  )
+                else
+                  FilledButton.icon(
+                    onPressed: onDownload,
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 9,
+                      ),
+                    ),
+                    icon: const Icon(Icons.download_rounded, size: 17),
+                    label: Text(downloadLabel),
+                  ),
+              ],
+            ),
         ],
       ),
     );

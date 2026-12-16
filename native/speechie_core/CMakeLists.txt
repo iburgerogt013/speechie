@@ -166,10 +166,18 @@ if(SPEECHIE_ENABLE_WHISPER)
         list(APPEND _whisper_byproducts "${_whisper_implib}")
     endif()
 
+    set(_ext_gen_args CMAKE_GENERATOR "${CMAKE_GENERATOR}")
+    if(CMAKE_GENERATOR_PLATFORM)
+        list(APPEND _ext_gen_args CMAKE_GENERATOR_PLATFORM "${CMAKE_GENERATOR_PLATFORM}")
+    endif()
+    if(CMAKE_GENERATOR_TOOLSET)
+        list(APPEND _ext_gen_args CMAKE_GENERATOR_TOOLSET "${CMAKE_GENERATOR_TOOLSET}")
+    endif()
+
     ExternalProject_Add(speechie_whisper_backend_ext
         SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/backends/whisper"
         BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/b/w"
-        CMAKE_GENERATOR "${CMAKE_GENERATOR}"
+        ${_ext_gen_args}
         LIST_SEPARATOR |
         CMAKE_ARGS ${_whisper_cmake_args}
         BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel ${_speechie_ncpu}
@@ -210,10 +218,18 @@ if(SPEECHIE_ENABLE_LLAMA)
         list(APPEND _llama_byproducts "${_llama_implib}")
     endif()
 
+    set(_ext_gen_args CMAKE_GENERATOR "${CMAKE_GENERATOR}")
+    if(CMAKE_GENERATOR_PLATFORM)
+        list(APPEND _ext_gen_args CMAKE_GENERATOR_PLATFORM "${CMAKE_GENERATOR_PLATFORM}")
+    endif()
+    if(CMAKE_GENERATOR_TOOLSET)
+        list(APPEND _ext_gen_args CMAKE_GENERATOR_TOOLSET "${CMAKE_GENERATOR_TOOLSET}")
+    endif()
+
     ExternalProject_Add(speechie_llama_backend_ext
         SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/backends/llama"
         BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/b/l"
-        CMAKE_GENERATOR "${CMAKE_GENERATOR}"
+        ${_ext_gen_args}
         LIST_SEPARATOR |
         CMAKE_ARGS ${_llama_cmake_args}
         BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --parallel ${_speechie_ncpu}

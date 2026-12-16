@@ -1,10 +1,12 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/theme.dart';
+import '../../app/widgets/modern_ui.dart';
 import '../../core/security/app_lock_service.dart';
 
-/// Calm, editorial lock screen that protects Speechie with a local PIN and
-/// optional device biometrics.
+/// Modern lock screen that protects Speechie with a local PIN and optional
+/// device biometrics.
 class LockScreen extends StatefulWidget {
   const LockScreen({
     super.key,
@@ -161,187 +163,148 @@ class _LockScreenState extends State<LockScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final c = SpeechieColors.of(context);
     final theme = Theme.of(context);
     final showBiometrics = widget.biometricsEnabled && _biometricsAvailable;
 
     return Scaffold(
+      backgroundColor: c.canvas,
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
             child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 28,
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Center(
-                        child: Container(
-                          width: 60,
-                          height: 60,
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.primary.withValues(
-                              alpha: 0.12,
-                            ),
-                            borderRadius: BorderRadius.circular(18),
-                          ),
-                          child: Icon(
-                            Icons.shield_outlined,
-                            size: 30,
-                            color: theme.colorScheme.primary,
-                          ),
-                        ),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+              child: SpeechieSurface(
+                elevated: true,
+                radius: 20,
+                padding: const EdgeInsets.fromLTRB(26, 30, 26, 26),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Center(child: SpeechieBrandMark(size: 52)),
+                    const SizedBox(height: 16),
+                    Center(
+                      child: SpeechiePill(
+                        label: widget.privacyBadgeText,
+                        icon: Icons.shield_outlined,
+                        foregroundColor: c.success,
+                        backgroundColor: c.successSoft,
+                        borderColor: c.success.withValues(alpha: 0.25),
                       ),
-                      const SizedBox(height: 16),
-                      Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.primary.withValues(
-                              alpha: 0.10,
-                            ),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            widget.privacyBadgeText,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.primary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      widget.title,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.headlineMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      widget.subtitle,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: c.inkSecondary,
                       ),
-                      const SizedBox(height: 18),
-                      Text(
-                        widget.title,
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.headlineMedium,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        widget.subtitle,
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.textTheme.bodySmall?.color,
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-                      TextField(
-                        key: LockScreen.pinFieldKey,
-                        controller: _pinController,
-                        focusNode: _pinFocusNode,
-                        obscureText: true,
-                        keyboardType: TextInputType.number,
-                        textInputAction: TextInputAction.done,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        enabled: !_isVerifying,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                          LengthLimitingTextInputFormatter(
-                            AppLockService.maxPinLength,
-                          ),
-                        ],
-                        onChanged: (_) {
-                          if (_errorMessage != null) {
-                            setState(() => _errorMessage = null);
-                          }
-                        },
-                        onSubmitted: (_) => _submitPin(),
-                        decoration: InputDecoration(
-                          labelText: widget.pinLabel,
-                          hintText: widget.pinHint,
-                          prefixIcon: const Icon(Icons.lock_outline),
-                        ),
-                      ),
-                      if (_errorMessage != null) ...[
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.error.withValues(
-                              alpha: 0.08,
-                            ),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: theme.colorScheme.error.withValues(
-                                alpha: 0.25,
-                              ),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.error_outline,
-                                size: 18,
-                                color: theme.colorScheme.error,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _errorMessage!,
-                                  key: LockScreen.errorTextKey,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.error,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                    ),
+                    const SizedBox(height: 24),
+                    TextField(
+                      key: LockScreen.pinFieldKey,
+                      controller: _pinController,
+                      focusNode: _pinFocusNode,
+                      obscureText: true,
+                      keyboardType: TextInputType.number,
+                      textInputAction: TextInputAction.done,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      enabled: !_isVerifying,
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(
+                          AppLockService.maxPinLength,
                         ),
                       ],
-                      const SizedBox(height: 20),
-                      FilledButton(
-                        key: LockScreen.unlockButtonKey,
-                        onPressed: _isVerifying ? null : _submitPin,
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 15),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        child: _isVerifying
-                            ? SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: theme.colorScheme.onPrimary,
-                                ),
-                              )
-                            : Text(widget.unlockButtonLabel),
+                      onChanged: (_) {
+                        if (_errorMessage != null) {
+                          setState(() => _errorMessage = null);
+                        }
+                      },
+                      onSubmitted: (_) => _submitPin(),
+                      decoration: InputDecoration(
+                        labelText: widget.pinLabel,
+                        hintText: widget.pinHint,
+                        prefixIcon: const Icon(Icons.lock_outline_rounded, size: 19),
                       ),
-                      if (showBiometrics) ...[
-                        const SizedBox(height: 12),
-                        OutlinedButton.icon(
-                          key: LockScreen.biometricButtonKey,
-                          onPressed:
-                              _isVerifying ? null : _unlockWithBiometrics,
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                          icon: const Icon(Icons.fingerprint),
-                          label: Text(widget.biometricButtonLabel),
+                    ),
+                    if (_errorMessage != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
                         ),
-                      ],
+                        decoration: BoxDecoration(
+                          color: c.dangerSoft,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: c.danger.withValues(alpha: 0.3),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.error_outline_rounded,
+                              size: 18,
+                              color: c.danger,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _errorMessage!,
+                                key: LockScreen.errorTextKey,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: c.danger,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
-                  ),
+                    const SizedBox(height: 20),
+                    FilledButton(
+                      key: LockScreen.unlockButtonKey,
+                      onPressed: _isVerifying ? null : _submitPin,
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                      ),
+                      child: _isVerifying
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: theme.colorScheme.onPrimary,
+                              ),
+                            )
+                          : Text(widget.unlockButtonLabel),
+                    ),
+                    if (showBiometrics) ...[
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        key: LockScreen.biometricButtonKey,
+                        onPressed:
+                            _isVerifying ? null : _unlockWithBiometrics,
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                        ),
+                        icon: const Icon(Icons.fingerprint_rounded, size: 19),
+                        label: Text(widget.biometricButtonLabel),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ),

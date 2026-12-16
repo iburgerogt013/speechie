@@ -391,6 +391,154 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  build-windows-arm64:
+    name: Build Windows (ARM64 ZIP)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up native Windows ARM64 Flutter SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git config --global core.longpaths true
+          $flutterDir = "C:\flutter"
+          if (-not (Test-Path "$flutterDir\bin\flutter.bat")) {
+            git clone --depth 1 --branch stable https://github.com/flutter/flutter.git $flutterDir
+          }
+          "$flutterDir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $env:Path = "$flutterDir\bin;$env:Path"
+          flutter --version
+          $dartVer = (dart --version 2>&1 | Out-String).Trim()
+          Write-Host "Dart SDK: $dartVer"
+          if ($dartVer -notmatch "windows_arm64") {
+            throw "Expected native windows_arm64 Dart SDK on windows-11-arm runner, got: $dartVer"
+          }
+
+      - name: Install LunarG Vulkan SDK for Windows ARM64
+        if: env.ENABLE_AI_ENGINES == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vkVersion = (Invoke-RestMethod "https://vulkan.lunarg.com/sdk/latest/warm.txt").Trim()
+          $vkRoot = "C:\VulkanSDK\$vkVersion"
+          $vkInstaller = Join-Path $env:RUNNER_TEMP "vulkansdk-windows-ARM64-$vkVersion.exe"
+          curl.exe -fL --retry 3 `
+            "https://sdk.lunarg.com/sdk/download/$vkVersion/warm/vulkansdk-windows-ARM64-$vkVersion.exe" `
+            -o $vkInstaller
+          $proc = Start-Process -FilePath $vkInstaller `
+            -ArgumentList "--root", $vkRoot, "--accept-licenses", "--default-answer", "--confirm-command", "install" `
+            -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) {
+            throw "Vulkan SDK ARM64 installer exited with code $($proc.ExitCode)"
+          }
+          "VULKAN_SDK=$vkRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CMAKE_PREFIX_PATH=$vkRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$vkRoot\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          Write-Host "Installed LunarG Windows ARM64 Vulkan SDK $vkVersion at $vkRoot"
+
+      - name: Fetch packages & generate localizations
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter gen-l10n
+
+      - name: Build Windows ARM64 Flutter release
+        shell: pwsh
+        run: flutter build windows --release
+
+      - name: Build native ARM64 AI engines (whisper.cpp + llama.cpp + sherpa-onnx + Vulkan)
+        if: env.ENABLE_AI_ENGINES == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git config --global core.longpaths true
+
+          $sherpaVersion = "v2.0.4"
+          $sherpaDir = "C:\sherpa"
+          $sherpaArchive = Join-Path $env:RUNNER_TEMP "sherpa-onnx-win-arm64.tar.bz2"
+          New-Item -ItemType Directory -Force -Path $sherpaDir | Out-Null
+
+          curl.exe -fL --retry 3 `
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/$sherpaVersion/sherpa-onnx-$sherpaVersion-win-arm64-shared-MD-Release-no-tts.tar.bz2" `
+            -o $sherpaArchive
+          tar.exe -xjf $sherpaArchive --strip-components=1 -C $sherpaDir
+
+          $vkCmakeDir = $env:VULKAN_SDK -replace '\\', '/'
+          if (-not (Get-ChildItem -Path $env:VULKAN_SDK -Recurse -Filter "SPIRV-HeadersConfig.cmake" -ErrorAction SilentlyContinue)) {
+            $spirvSrc = "C:\spv"
+            git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git $spirvSrc
+            cmake -S $spirvSrc -B "$spirvSrc/b" -A ARM64 -DCMAKE_INSTALL_PREFIX="$vkCmakeDir"
+            cmake --install "$spirvSrc/b"
+          }
+
+          $aiBuildDir = "C:/s"
+          $sherpaCmakeDir = $sherpaDir -replace '\\', '/'
+          $cmakeArgs = @(
+            "-S", "native/speechie_core",
+            "-B", $aiBuildDir,
+            "-A", "ARM64",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_PREFIX_PATH=$vkCmakeDir",
+            "-DSPEECHIE_BUILD_TESTS=OFF",
+            "-DSPEECHIE_ENABLE_WHISPER=ON",
+            "-DSPEECHIE_ENABLE_LLAMA=ON",
+            "-DSPEECHIE_ENABLE_SHERPA=ON",
+            "-DSPEECHIE_SHERPA_DIR=$sherpaCmakeDir",
+            "-DSPEECHIE_ENABLE_VULKAN=ON",
+            "-DSPEECHIE_ENABLE_CUDA=OFF"
+          )
+          cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw "CMake ARM64 configure failed ($LASTEXITCODE)" }
+          cmake --build $aiBuildDir --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "CMake ARM64 build failed ($LASTEXITCODE)" }
+
+          $bundleDir = "build/windows/arm64/runner/Release"
+          if (-not (Test-Path $bundleDir)) {
+            throw "Expected Flutter ARM64 bundle directory not found: $bundleDir"
+          }
+          $dlls = Get-ChildItem -Path $aiBuildDir -Filter "*.dll" -File
+          if (-not $dlls) {
+            $dlls = Get-ChildItem -Path "$aiBuildDir/Release" -Filter "*.dll" -File -ErrorAction SilentlyContinue
+          }
+          foreach ($dll in $dlls) {
+            Copy-Item -Path $dll.FullName -Destination $bundleDir -Force
+          }
+          foreach ($req in @("speechie.exe", "speechie_core.dll", "speechie_whisper_backend.dll", "speechie_llama_backend.dll", "sherpa-onnx-c-api.dll")) {
+            $full = Join-Path $bundleDir $req
+            if (-not (Test-Path $full)) {
+              throw "Missing required native ARM64 binary in Windows bundle: $req"
+            }
+            $bytes = [System.IO.File]::ReadAllBytes($full)
+            $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+            Write-Host ("Verified PE {0}: machine=0x{1:X4}" -f $req, $machine)
+            if ($machine -ne 0xAA64) {
+              throw ("Binary {0} is not ARM64 (expected 0xAA64, got 0x{1:X4})" -f $req, $machine)
+            }
+          }
+          Get-ChildItem -Path $bundleDir -Filter "*.dll" | Select-Object Name, Length
+
+      - name: Package Windows ARM64 ZIP archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "build/windows/arm64/runner/Release/*" -DestinationPath "dist/speechie-windows-arm64.zip" -Force
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "dist/speechie-windows-arm64.zip").Hash.ToLowerInvariant()
+          "$hash  speechie-windows-arm64.zip" | Set-Content -Path "dist/speechie-windows-arm64.zip.sha256" -Encoding ascii
+          Get-Content "dist/speechie-windows-arm64.zip.sha256"
+
+      - name: Upload Windows ARM64 release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-arm64
+          path: dist/*
+          if-no-files-found: error
+
   build-macos:
     name: Build macOS (Universal DMG)
     runs-on: macos-latest
@@ -480,6 +628,7 @@ jobs:
       - build-android
       - build-linux
       - build-windows
+      - build-windows-arm64
       - build-macos
     runs-on: ubuntu-latest
     steps:
